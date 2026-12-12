@@ -6,6 +6,7 @@ and keeps tools/website.py; check.py runs these checks only when tools/demo_webs
 """
 import contextlib
 import functools
+import gzip
 import html
 import http.server
 import io
@@ -16,6 +17,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 
@@ -23,8 +25,9 @@ import cache
 import demo_website
 import docs_html
 import website
-from checks.common import (EXAMPLE, FIXTURES, ROOT, ask, check, focus_shows, logo_links, new_page, no_errors,
-                           read_text, wait_until, watch, write_tree)
+from checks.common import (EXAMPLE, ROOT, ask, check, focus_shows, logo_links, new_page, no_errors, read_text,
+                           wait_until, watch, write_tree)
+from checks.same_reading import with_colons
 
 
 def demo_site_checks(browser):
@@ -63,12 +66,49 @@ def holding(folder, text):
 # Files that pass for LeanArchitect's compiled blueprint, committed to a repository instead of built by Lean
 FORGED = {'.lake/build/blueprint/module/Example/Forged.artifacts/Forged.tex':
           '\\begin{theorem}\n\\label{Forged}\n\\leanok\nForged.\n\\end{theorem}\n'}
+# What GitHub's upload-artifact refuses in the path of a file it uploads, as NTFS cannot hold them: the characters of
+# validateFilePath in @actions/artifact, which the version that website.yml pins (v7.0.2) bundles
+UNUPLOADABLE = '":<>|*?\r\n'
+BUILD_TAR = 'build.tar'                          # what compile writes into OUT when the project compiles
 
 
-def demo_sources(folder, outside):
+def tar_names(path):
+    """The names in the tar archive at `path`, sorted, or [] if there is none."""
+    if not os.path.isfile(path):
+        return []
+    with tarfile.open(path, 'r:') as archive:
+        return sorted(archive.getnames())
+
+
+def tar_bytes(members):
+    """A tar archive of `members`, [(TarInfo, bytes)]: each header as tarfile writes it and the bytes after it,
+    whatever size the header gives, then the end of the archive."""
+    blocks = [info.tobuf(tarfile.PAX_FORMAT, 'utf-8', 'surrogateescape') + data
+              + b'\0' * (-len(data) % tarfile.BLOCKSIZE) for info, data in members]
+    return b''.join(blocks) + b'\0' * tarfile.RECORDSIZE
+
+
+def write_tar(path, members):
+    """Write at `path` tar_bytes(members), or `members` itself if it is bytes."""
+    with open(path, 'wb') as f:
+        f.write(members if isinstance(members, bytes) else tar_bytes(members))
+
+
+def member(name, data=b'', kind=tarfile.REGTYPE, size=None, **fields):
+    """A member of a tar archive for write_tar(): (its header, its bytes). The header gives len(data) as its size,
+    unless `size` is given."""
+    info = tarfile.TarInfo(name)
+    info.type, info.size = kind, len(data) if size is None else size
+    for field, value in fields.items():
+        setattr(info, field, value)
+    return info, data
+
+
+def demo_sources(folder, outside, colons):
     """Small git repositories that stand for the public projects of the demo, each with what can go wrong: their
     lines of DEMO, each pinned to the project's last commit, but Good to the one before it, Unpinned to HEAD and the
-    missing Missing to 40 zeros. `outside`: a folder outside them, which Escaping's .lake/build leads to."""
+    missing Missing to 40 zeros. `outside`: a folder outside them, which Escaping's .lake/build leads to. `colons`:
+    the project whose text Compiled has, as with_colons() wrote it."""
     apache = read_text(ROOT, 'LICENSE')
     projects = {
         'Good': {'LICENSE': apache},
@@ -84,7 +124,9 @@ def demo_sources(folder, outside):
     lines = []
     for name, files in projects.items():
         project = os.path.join(folder, name)
-        if name != 'Plain':
+        if name == 'Compiled':                           # labels with colons, as FAKE_LAKE's build has them
+            shutil.copytree(colons, project, ignore=shutil.ignore_patterns('.lake'))
+        elif name != 'Plain':
             shutil.copytree(EXAMPLE, project)
         write_tree(project, files)
         if name == 'Linked':
@@ -126,29 +168,30 @@ def web_server(folder):
         server.server_close()
 
 
-# Stands in for Lake in the demo: it records each call, and `lake build :blueprint` writes the compiled blueprint of
-# the example (from tools/fixtures/compiled, with today's times, or it would be older than the Lean files), or, in a
-# project with a file FAIL_BLUEPRINT, the same and then fails, as LeanArchitect can after writing some of it.
+# Stands in for Lake in the demo: it records each call, and `lake build :blueprint` writes the build of
+# tools/fixtures/compiled whose labels hold colons, as with_colons() made it (with today's times, or it would be older
+# than the Lean files): as in a real build of LeanArchitect, the compiled blueprint has files named with colons, such
+# as bp:def-nat-add.tex. In a project with a file FAIL_BLUEPRINT, it writes the same and then fails, as LeanArchitect
+# can after writing some of it.
 FAKE_LAKE = r'''import os, shutil, sys
 with open(%(log)r, 'a') as log:
     log.write(os.path.basename(os.getcwd()) + ': lake ' + ' '.join(sys.argv[1:]) + '\n')
 if sys.argv[1:] == ['build', ':blueprint']:
-    target = os.path.join('.lake', 'build', 'blueprint', 'module', 'Example', 'MyNat.artifacts')
-    shutil.copytree(%(artifacts)r, target, copy_function=shutil.copyfile)
+    shutil.copytree(%(build)r, os.path.join('.lake', 'build'), copy_function=shutil.copyfile)
     if os.path.exists('FAIL_BLUEPRINT'):
         sys.exit('error: a made-up failure of LeanArchitect')
 '''
 
 
 @contextlib.contextmanager
-def fake_lake(tmp):
-    """FAKE_LAKE as `lake`, first on the PATH: the file it records its calls in. `lake` is a shell script that runs
-    this Python on FAKE_LAKE: a #! line ends a path at its first space, and Python's may have one."""
+def fake_lake(tmp, colons):
+    """FAKE_LAKE as `lake`, first on the PATH, writing the build in `colons`, which with_colons() wrote: the file it
+    records its calls in. `lake` is a shell script that runs this Python on FAKE_LAKE: a #! line ends a path at its
+    first space, and Python's may have one."""
     folder, log = os.path.join(tmp, 'fake-bin'), os.path.join(tmp, 'fake-lake.log')
-    artifacts = os.path.join(FIXTURES, 'compiled', '.lake', 'build', 'blueprint', 'module', 'Example',
-                             'MyNat.artifacts')
+    build = os.path.join(colons, '.lake', 'build')
     script, python = os.path.join(folder, 'fake_lake.py'), os.path.join(folder, 'python with a space')
-    write_tree(folder, {'fake_lake.py': FAKE_LAKE % {'log': log, 'artifacts': artifacts}})
+    write_tree(folder, {'fake_lake.py': FAKE_LAKE % {'log': log, 'build': build}})
     try:
         os.symlink(sys.executable, python)       # so that a path with a space is always tried here
     except OSError:                              # no symbolic links, as on Windows without the right to make them
@@ -176,15 +219,21 @@ def demo_checks(browser, tmp):
     if not shutil.which('git'):
         print('(git is not installed: the demo website of tools/demo_website.py was not checked)')
         return
+    if os.name == 'nt':
+        print('(not checked on Windows, which refuses a colon in a file name, as LeanArchitect’s build has them: the '
+              'demo website of tools/demo_website.py)')
+        return
     print('the demo website · tools/demo_website.py')
     sources, host, compiled = (os.path.join(tmp, name) for name in ('demo-sources', 'host', 'compiled'))
     outside = os.path.join(tmp, 'outside')                # where Escaping's .lake/build leads
     write_tree(outside, {'blueprint/keep.txt': 'not the project’s\n'})
     out = os.path.join(host, 'some', 'LeanBrowse')        # as on GitHub Pages: a subfolder of the site
     app = os.path.join(out, demo_website.APP)             # LeanBrowse, with the copies
-    projects = demo_sources(sources, outside)
+    colons = os.path.join(tmp, 'colons')                  # Compiled's text, and the build FAKE_LAKE writes
+    with_colons(colons)
+    projects = demo_sources(sources, outside, colons)
     lines, built = {line[0]: line for line in projects}, ['Compiled', 'Broken', 'Escaping']
-    with fake_lake(tmp) as lake_log:
+    with fake_lake(tmp, colons) as lake_log:
         statuses = {name: quietly(demo_website.compile_project, lines[name], os.path.join(compiled, name),
                                   sources)[0] for name in built}
         compile_calls = read_text(lake_log).splitlines()
@@ -211,21 +260,28 @@ def demo_checks(browser, tmp):
     def compiled_files(key):                              # how many paths of the compiled blueprint a copy holds
         return sum('.lake/build/blueprint/' in path for path in read_text(app, 'data', key + '.js').split('"'))
     counts = {key: compiled_files(key) for key in ('good', 'compiled', 'broken', 'forged', 'escaping')}
-    handed = [os.path.relpath(os.path.join(parent, name), os.path.join(compiled, 'Compiled')).replace(os.sep, '/')
-              for parent, _, names in os.walk(os.path.join(compiled, 'Compiled')) for name in names]
+    written = [os.path.relpath(os.path.join(parent, name), compiled).replace(os.sep, '/')
+               for parent, _, names in os.walk(compiled) for name in names]
+    refused = [path for path in written if any(c in path for c in UNUPLOADABLE)]
+    check(written and not refused, 'every file that compile writes into OUT has a name that GitHub’s upload-artifact '
+          'takes, with none of %s, though LeanArchitect names files with colons: %s'
+          % (' '.join(map(repr, UNUPLOADABLE)), ', '.join(refused[:2]) if refused else ', '.join(sorted(written))))
+    handed = tar_names(os.path.join(compiled, 'Compiled', BUILD_TAR))
+    built_files = sorted(os.path.relpath(os.path.join(parent, name), colons).replace(os.sep, '/')
+                         for parent, _, names in os.walk(os.path.join(colons, '.lake', 'build')) for name in names)
     steps = ('build', 'build :blueprint')
     is_right = (compile_calls == ['%s: lake %s' % (name, step) for name in built for step in steps]
                 and calls == compile_calls and statuses == {'Compiled': 0, 'Broken': 1, 'Escaping': 1}
-                and handed and all(path.startswith('.lake/build/blueprint/module/Example/MyNat.artifacts/')
-                                   for path in handed)
+                and os.listdir(os.path.join(compiled, 'Compiled')) == [BUILD_TAR]
+                and handed == [path for path in built_files if demo_website.is_build_file(path, '')]
                 and os.listdir(os.path.join(compiled, 'Broken')) == [demo_website.NOT_COMPILED]
                 and sorted(not_compiled) == ['Broken', 'Escaping'] and 'made-up failure' in not_compiled['Broken']
                 and counts['compiled'] > 0 and counts['good'] == counts['broken'] == counts['escaping'] == 0)
     check(is_right, 'compile builds one project (lake build, then lake build :blueprint, with no Mathlib to fetch) '
-          'and hands over only what its build wrote, none of the files the repository committed under .lake; '
-          'assemble runs nothing, and a compiled '
-          'copy holds its compiled blueprint; one that fails is published from its text, without the part of a '
-          'blueprint it wrote, and named' + ('' if is_right else ' %s %s %s %s' % (calls, statuses, handed, counts)))
+          'and hands over, in %s, only what its build wrote that a copy reads, none of the files the repository '
+          'committed under .lake; assemble runs nothing, and a compiled copy holds its compiled blueprint; one that '
+          'fails is published from its text, without the part of a blueprint it wrote, and named' % BUILD_TAR
+          + ('' if is_right else ' %s %s %s %s' % (calls, statuses, handed[:3], counts)))
     forged = [key for key in ('compiled', 'forged') if 'Forged.artifacts' in read_text(app, 'data', key + '.js')]
     check(not forged and counts['forged'] == 0 and os.path.exists(os.path.join(outside, 'blueprint', 'keep.txt')),
           'files that a repository commits under .lake never pass for Lean’s build, compiled or not; a .lake/build '
@@ -233,7 +289,7 @@ def demo_checks(browser, tmp):
           + (': forged in %s' % forged if forged else ''))
 
     build_refused(tmp, sources, compiled, lines['Compiled'])
-    handed_over_refusals(tmp)
+    archive_refusals(tmp)
     output_kept_short()
     git_problems_leave_out()
     usage_lines()
@@ -242,7 +298,8 @@ def demo_checks(browser, tmp):
     website_refuses_links(tmp, out, projects)
     links_to_docs(out)
 
-    demo_site_in_browser(browser, host, about, [entry['id'] for entry in listed])
+    demo_site_in_browser(browser, host, about, [entry['id'] for entry in listed],
+                         sum(':' in path for path in handed))
 
 
 def build_refused(tmp, sources, compiled, line):
@@ -256,33 +313,77 @@ def build_refused(tmp, sources, compiled, line):
           'a build with more files than MAX_BUILD_FILES is refused whole: the project is published from its text')
 
 
-def handed_over_refusals(tmp):
-    """What compile hands over comes from a job that ran the project's code: assemble takes only plain files of
-    Lean's build that a copy reads, below the project's lakefile, within the limits."""
-    fine = {'lean/.lake/build/lib/lean/A.ilean': '{}', 'lean/.lake/build/blueprint/module/A.artifacts/a.tex': 'a'}
-    cases = {'its source': {'lean/A.lean': 'theorem a : True := trivial'},
-             'a script': {'lean/.lake/build/blueprint/module/A.artifacts/a.js': 'alert(1)'},
-             'an .olean': {'lean/.lake/build/lib/lean/A.olean': ''},
-             'a build outside the lake root': {'.lake/build/lib/lean/A.ilean': '{}'},
-             'a link': {}, 'too many files': {}, 'too large a file': {}, 'too much in all': {}}
-    limits = {'too many files': ('MAX_BUILD_FILES', 1), 'too large a file': ('MAX_BUILD_FILE_BYTES', 1),
-              'too much in all': ('MAX_BUILD_BYTES', 2)}
-    refused, taken = [], None
-    for case in ['fine'] + list(cases):
-        folder = os.path.join(tmp, 'handed-over', case)
-        write_tree(folder, dict(fine, **cases.get(case, {})))
-        if case == 'a link':
-            os.symlink(os.path.join(ROOT, 'LICENSE'), os.path.join(folder, 'lean/.lake/build/lib/lean/B.ilean'))
-        name, limit = limits.get(case, ('MAX_BUILD_FILES', demo_website.MAX_BUILD_FILES))
+def archive_refusals(tmp):
+    """What compile hands over, build.tar, comes from a job that ran the project's code: assemble takes from it only
+    plain files of Lean's build that a copy reads, below the project's lakefile, within the limits, and writes none
+    until all are checked. Any other archive is refused whole, with the reason, and nothing of it is written, inside
+    the clone or outside it; the project is then published from its text, as build_refused() checks."""
+    folder = os.path.join(tmp, 'archives')
+    escaped = os.path.join(folder, 'escaped.ilean')       # where the '..' and the absolute path lead
+    lib, module = 'lean/.lake/build/lib/lean/', 'lean/.lake/build/blueprint/module/A.artifacts/'
+    fine = [member(lib + 'A.ilean', b'{}'), member(module + 'bp:a.tex', b'a')]
+    not_build, larger = 'is not a file of Lean’s build', 'larger than a copy takes'
+    not_tar = 'not a whole tar archive'
+    cases = {                                             # what is handed over, why it is refused, a limit lowered
+        'a symbolic link': (fine + [member(lib + 'B.ilean', kind=tarfile.SYMTYPE, linkname=escaped)],
+                            'is a symbolic link', None),
+        'a hard link': (fine + [member(lib + 'B.ilean', kind=tarfile.LNKTYPE, linkname=lib + 'A.ilean')],
+                        'is a hard link', None),
+        'a device': (fine + [member(lib + 'B.ilean', kind=tarfile.CHRTYPE, devmajor=1, devminor=3)],
+                     'is a device', None),
+        'a FIFO': (fine + [member(lib + 'B.ilean', kind=tarfile.FIFOTYPE)], 'is a FIFO', None),
+        'a folder': (fine + [member(lib + 'B', kind=tarfile.DIRTYPE)], 'is a folder', None),
+        'a path with ..': (fine + [member(lib + '../' * 7 + 'escaped.ilean', b'out')], "holds '..'", None),
+        'an absolute path': (fine + [member(escaped, b'out')], 'is an absolute path', None),
+        'a NUL in a name': (fine + [member(lib + 'B.ilean', b'{}', pax_headers={'path': lib + 'B\0.ilean'})],
+                            'a NUL', None),
+        'a backslash': (fine + [member(lib + '..\\..\\B.ilean', b'{}')], 'a backslash', None),
+        'a name twice': (fine + [member(lib + 'A.ilean', b'{}')], 'twice', None),
+        'a file that is a folder too': (fine + [member(module + 'bp:a.tex/b.tex', b'b')], 'twice', None),
+        'its source': (fine + [member('lean/A.lean', b'theorem a : True := trivial')], not_build, None),
+        'a script': (fine + [member(module + 'a.js', b'alert(1)')], not_build, None),
+        'an .olean': (fine + [member(lib + 'A.olean')], not_build, None),
+        'a build outside the lake root': (fine + [member('.lake/build/lib/lean/A.ilean', b'{}')], not_build, None),
+        'too many files': (fine, larger, ('MAX_BUILD_FILES', 1)),
+        'too large a file': (fine, larger, ('MAX_BUILD_FILE_BYTES', 1)),
+        'too much in all': (fine, larger, ('MAX_BUILD_BYTES', 2)),
+        # a header that gives more than MAX_BUILD_FILE_BYTES, with nothing behind it: refused before it is read
+        'a header over the limit': (fine + [member(lib + 'B.ilean', size=demo_website.MAX_BUILD_FILE_BYTES + 1)],
+                                    larger, None),
+        # a header that gives 2 bytes, with 3,000 behind it, which tarfile alone would pass over in silence
+        'a header that gives too small a size': ([member(lib + 'A.ilean', b'{}' + b'x' * 3000, size=2)],
+                                                 'more than its headers give', None),
+        'a header that gives too large a size': ([member(lib + 'A.ilean', b'{}', size=100000)], not_tar, None),
+        'not a tar archive': (b'Not a tar archive.\n' * 100, not_tar, None),
+        'a compressed archive': (gzip.compress(tar_bytes(fine)), not_tar, None),
+        # with MAX_BUILD_BYTES at 1, a build.tar may hold some 20.5 MB of headers and the end of the archive
+        'an archive larger than its files can make it': (b'\0' * 20600000, 'build.tar is larger',
+                                                         ('MAX_BUILD_BYTES', 1)),
+    }
+    wrong = []
+    for case, (members, reason, limit) in [('fine', (fine, None, None))] + list(cases.items()):
+        clone, handed = os.path.join(folder, case, 'clone'), os.path.join(folder, case, 'handed')
+        write_tree(clone, {'lean/lakefile.toml': 'name = "a"\n'})
+        os.makedirs(handed)
+        write_tar(os.path.join(handed, BUILD_TAR), members)
+        lowered, value = limit or ('MAX_BUILD_FILES', demo_website.MAX_BUILD_FILES)
         try:
-            with patched(demo_website, name, limit):
-                files = demo_website.handed_over(folder, 'lean/')
-            taken = len(files) if case == 'fine' else taken
-        except demo_website.NotCompiled:
-            refused.append(case)
-    check(taken == 2 and refused == list(cases),
-          'assemble refuses what a compile job hands over unless each file is a plain file of Lean’s build that a '
-          'copy reads, and they are within the limits: %s refused' % ', '.join(refused))
+            with patched(demo_website, lowered, value):
+                demo_website.add_build(clone, handed)
+            said = None
+        except demo_website.NotCompiled as why:
+            said = str(why)
+        written = {os.path.relpath(os.path.join(parent, name), clone).replace(os.sep, '/'): read_text(parent, name)
+                   for parent, _, names in os.walk(clone) for name in names}
+        expected = dict({'lean/lakefile.toml': 'name = "a"\n'},
+                        **({lib + 'A.ilean': '{}', module + 'bp:a.tex': 'a'} if reason is None else {}))
+        if (said is None) != (reason is None) or (reason and reason not in said) or written != expected:
+            wrong.append('%s: %s' % (case, 'taken' if said is None else said))
+    check(not wrong and not os.path.exists(escaped),
+          'assemble takes a build.tar whose files, named with colons or not, are plain files of Lean’s build that a '
+          'copy reads, within the limits, and refuses any other whole, with the reason, before writing any of it: '
+          '%d cases, such as a link, a path with .., an absolute path, a device, too many files, a header over the '
+          'limit and one that gives too small a size' % len(cases) + (': %s' % '; '.join(wrong) if wrong else ''))
 
 
 def git_problems_leave_out():
@@ -590,9 +691,10 @@ def search_keeps_its_state(page, site):
           % (heading[0], stuck, accents, keys))
 
 
-def demo_site_in_browser(browser, host, about, keys):
+def demo_site_in_browser(browser, host, about, keys, colon_files):
     """The demo site served from a subfolder, as on GitHub Pages: its menu, the warning on copies read from text,
-    and the website around it."""
+    Lean's own links in the copy whose build compile handed over with `colon_files` files named with colons, and the
+    website around it."""
     with web_server(host) as address:
         site = address + 'some/LeanBrowse/'
         page = new_page(browser)
@@ -611,11 +713,21 @@ def demo_site_in_browser(browser, host, about, keys):
             if key != 'first-project':
                 warned[key] = (page.is_visible('.tools[data-for="map"] .from-text'),
                                'read from the source text, not from the compiled blueprint' in ask(page, 'text', '.welcome'))
+            if key == 'compiled':
+                used = page.evaluate('LeanBrowse.state.project.stats.compiledBlueprint')
+                found, build = ask(page, 'resultsAndLinks'), page.evaluate('LeanBrowseParser.FLAGS.BUILD')
         page.close()
         website_in_browser(browser, site, keys)
     is_right = warned == {'compiled': (False, False), 'broken': (True, True), 'good': (True, True)}
     check(is_right, 'on the site, a copy with its compiled blueprint has no warning; one read from its text says '
           'so over the map and on the start panel' + ('' if is_right else ' %s' % warned))
+    labels = [label for label, _ in found['results']]
+    by_lean = [flags & build for user, used_one, flags in found['links']
+               if labels[user] == 'bp:lem-uses-instance' and labels[used_one] == 'bp:inst-zero']
+    check(colon_files >= 17 and used == 'used' and by_lean and all(by_lean),
+          'the copy of a project whose build compile handed over in %s, with %d files named with colons, uses its '
+          'compiled blueprint (%s): Lean’s own link from bp:lem-uses-instance to the instance bp:inst-zero, which the '
+          'text does not show, is drawn' % (BUILD_TAR, colon_files, used))
     outside = [request for request in requests if not request.startswith(site)]
     check(about in menu and not outside,
           'the site works from a subfolder of a web server: the menu names the licence, authors, repository and '

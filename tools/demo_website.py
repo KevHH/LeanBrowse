@@ -25,12 +25,15 @@ for Lean's build.
 compile takes any project of DEMO, but assemble uses the builds of those named in BUILT only, whose arrows gain most
 from Lean's own. It fetches the project NAME, compiles it with `lake build` and `lake build :blueprint` (first
 fetching Mathlib's compiled files with `lake exe cache get`, if it uses Mathlib), and writes into the new folder OUT
-only the files of the build that a copy reads, its .ilean files, Lake's traces beside them and its compiled
-blueprint, or else NOT_COMPILED, which says why there are none. That runs the project's code, which can change any
-file it can reach, so it runs apart from the site: .github/workflows/website.yml compiles each project in a job of
-its own, and hands OUT to the job that assembles the site. There, assemble --compiled DIR takes from DIR/<name> only
-such files of the build, each a plain file, within MAX_BUILD_FILES and the sizes beside it (handed_over). compile
-needs elan (Lean's version manager), and takes some minutes and several GB.
+BUILD_ARCHIVE, a tar archive of only the files of the build that a copy reads, its .ilean files, Lake's traces beside
+them and its compiled blueprint, or else NOT_COMPILED, which says why there are none. LeanArchitect names a file of
+the compiled blueprint after its label, which mostly holds a colon, and GitHub's upload-artifact refuses a colon in a
+file's name: the archive's own name is plain. compile runs the project's code, which can change any file it can
+reach, so it runs apart from the site: .github/workflows/website.yml compiles each project in a job of its own, and
+hands OUT to the job that assembles the site. There, assemble --compiled DIR reads DIR/<name>/BUILD_ARCHIVE member by
+member, and takes it only if each member is a plain file of the build, within MAX_BUILD_FILES and the sizes beside
+it, checked before any is written (handed_over). compile needs elan (Lean's version manager), and takes some minutes
+and several GB.
 
 A project that cannot be fetched or read is left out and the others go ahead. With --compiled, a project of BUILT
 that was not compiled, or whose build was refused, is published from its text. The command then names it and ends
@@ -53,6 +56,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 import cache
@@ -95,7 +99,11 @@ OUTPUT_LIMIT = 100_000                           # bytes
 # scale, a copy of formal-mathfin, the largest project of DEMO, holds some 3,400 files and 34 MB with its build (its
 # traces among them, cut down to their fingerprints), and no file of any project of DEMO is above 1 MB.
 MAX_BUILD_FILES, MAX_BUILD_FILE_BYTES, MAX_BUILD_BYTES = 10_000, 10_000_000, 100_000_000
+BUILD_ARCHIVE = 'build.tar'                      # what compile writes, holding the files of the build, if it compiled
 NOT_COMPILED = 'NOT-COMPILED.txt'                # what compile writes, saying why, when it did not compile
+# What a member of BUILD_ARCHIVE is, by its type, when it is not a plain file
+NOT_PLAIN = {tarfile.SYMTYPE: 'a symbolic link', tarfile.LNKTYPE: 'a hard link', tarfile.CHRTYPE: 'a device',
+             tarfile.BLKTYPE: 'a device', tarfile.FIFOTYPE: 'a FIFO', tarfile.DIRTYPE: 'a folder'}
 # How a licence of DEMO is recognised: words that its licence file must hold.
 LICENCES = {'Apache-2.0': ('Apache License', 'Version 2.0')}
 LICENCE_FILES = ('LICENSE', 'LICENSE.md', 'LICENSE.txt', 'COPYING')
@@ -288,8 +296,8 @@ def build_demo(out, clones_from=None, projects=DEMO, compiled=None, built=BUILT)
 
 def compile_project(project, out, clones_from=None):
     """compile: fetch `project`, a line of DEMO, check its licence, compile it, and write into the new folder `out`
-    the files of its build that a copy reads, or else NOT_COMPILED, which says why there are none. The exit status:
-    0 if it compiled."""
+    BUILD_ARCHIVE, holding the files of its build that a copy reads, each at its path in the project, or else
+    NOT_COMPILED, which says why there are none. The exit status: 0 if it compiled."""
     def make(folder):
         with tempfile.TemporaryDirectory() as tmp:
             try:
@@ -299,11 +307,11 @@ def compile_project(project, out, clones_from=None):
                 print('Not compiled %s: %s' % (printable(project[0]), printable(reason)))
                 write(os.path.join(folder, NOT_COMPILED), str(reason))
                 return 1, True
-            for path, source in files:
-                target = os.path.join(folder, *path.split('/'))
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                shutil.copyfile(source, target)
-        print('%s: compiled; %d files of its build handed over' % (printable(project[0]), len(files)))
+            with tarfile.open(os.path.join(folder, BUILD_ARCHIVE), 'w:') as archive:
+                for path, source in files:
+                    archive.add(source, arcname=path, recursive=False)
+        print('%s: compiled; %d files of its build handed over in %s'
+              % (printable(project[0]), len(files), BUILD_ARCHIVE))
         return 0, True
     return staged(out, make)
 
@@ -372,7 +380,7 @@ def is_build_file(path, root):
 
 def build_files(clone, root):
     """The files of Lean's build in `clone`, whose lakefile is in its folder `root`, that a copy reads: [(path in the
-    project, full path)], none through a symbolic link, within MAX_BUILD_FILES and the sizes beside it (within_limits)."""
+    project, full path)], none through a symbolic link, within MAX_BUILD_FILES and the sizes beside it (over_limits)."""
     build = (root + '.lake/build').split('/')
     if os.path.realpath(os.path.join(clone, *build)) != os.path.join(os.path.realpath(clone), *build):
         raise NotCompiled('its .lake/build is a symbolic link, or leads through one')
@@ -383,55 +391,108 @@ def build_files(clone, root):
             path = os.path.relpath(full, clone).replace(os.sep, '/')
             if is_build_file(path, root) and os.path.isfile(full) and not os.path.islink(full):
                 files.append((path, full))
-    return within_limits(files)
-
-
-def handed_over(folder, root):
-    """What compile wrote into `folder` for a project whose lakefile is in its folder `root`: [(path in the project,
-    full path)]. It comes from a job that ran the project's code, so the whole of it is refused, with NotCompiled,
-    unless each file in it is a plain file of the build that a copy reads, and they are within MAX_BUILD_FILES and
-    the sizes beside it. Nothing in it is ever run, nor put anywhere but in the clone's .lake/build."""
-    files = []
-    for parent, folders, names in os.walk(folder):
-        for name in folders + names:
-            full = os.path.join(parent, name)
-            path = os.path.relpath(full, folder).replace(os.sep, '/')
-            if os.path.islink(full) or (name in names and not (os.path.isfile(full) and is_build_file(path, root))):
-                raise NotCompiled('what its compile job handed over was refused: %s is not a plain file of '
-                                  'Lean’s build that a copy reads' % path)
-            if name in names:
-                files.append((path, full))
-    return within_limits(files)
-
-
-def within_limits(files):
-    """`files`, [(path, full path)], unless they are more, or larger, than MAX_BUILD_FILES and the sizes beside it
-    allow: NotCompiled then."""
     sizes = [os.path.getsize(full) for _, full in files]
-    if len(files) > MAX_BUILD_FILES or sum(sizes) > MAX_BUILD_BYTES or max(sizes, default=0) > MAX_BUILD_FILE_BYTES:
-        raise NotCompiled('its build is larger than a copy takes: %d files, %s, the largest %s (MAX_BUILD_FILES '
-                          'and the sizes beside it in tools/demo_website.py)'
-                          % (len(files), website.megabytes(sum(sizes)), website.megabytes(max(sizes, default=0))))
+    too_large = over_limits(len(files), sum(sizes), max(sizes, default=0))
+    if too_large:
+        raise NotCompiled(too_large)
     return files
 
 
+def handed_over(archive, root):
+    """The files in `archive`, the BUILD_ARCHIVE that compile wrote for a project whose lakefile is in its folder
+    `root`: [(path in the project, its bytes)]. It comes from a job that ran the project's code, so the whole of it
+    is refused, with NotCompiled and the member that is wrong, unless each member is a plain file of the build that a
+    copy reads, at a relative path with no '..', there once, and they are within MAX_BUILD_FILES and the sizes beside
+    it: as their headers say, before any is read, and again as each is read. tarfile extracts nothing, and nothing in
+    it is ever run: add_build() writes the files, into the clone's .lake/build, once all are read."""
+    def refused(why):
+        return NotCompiled('what its compile job handed over was refused: %s' % why)
+    # Each file adds 2 kB at most to the archive (its header, one for a long name, and their padding), and the end of
+    # the archive two records: what tarfile reads of a header, even one that lies, stays within this
+    size = os.path.getsize(archive)
+    if size > MAX_BUILD_BYTES + 2048 * MAX_BUILD_FILES + 2 * tarfile.RECORDSIZE:
+        raise refused('its %s is larger than its files can make it within the limits: %s'
+                      % (BUILD_ARCHIVE, website.megabytes(size)))
+    try:
+        with tarfile.open(archive, 'r:') as tar:      # 'r:', never compressed: no decompressor starts
+            members, names, folders, total, largest = [], set(), set(), 0, 0
+            while True:                               # header by header, so that a limit stops it early
+                member = tar.next()
+                if member is None:
+                    break
+                name = member.name
+                if name.startswith('/'):
+                    raise refused('%s is an absolute path' % name)
+                if '\0' in name or '\\' in name or (os.name == 'nt' and ':' in name):   # C:x would leave the folder
+                    raise refused('%s holds a NUL or a backslash, or on Windows a colon' % name)
+                if {'', '.', '..'} & set(name.split('/')):
+                    raise refused("%s holds '..', '.' or an empty part" % name)
+                if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.issparse():
+                    raise refused('%s is %s, not a plain file' % (name, NOT_PLAIN.get(member.type, 'something else')))
+                if not is_build_file(name, root):
+                    raise refused('%s is not a file of Lean’s build that a copy reads' % name)
+                parents = {name[:i] for i, c in enumerate(name) if c == '/'}
+                if name in names or name in folders or parents & names:
+                    raise refused('%s is in it twice, as a file or as a folder' % name)
+                if member.size < 0:
+                    raise refused('the header of %s gives a size below 0' % name)
+                members.append(member)
+                names.add(name)
+                folders |= parents
+                total, largest = total + member.size, max(largest, member.size)
+                too_large = over_limits(len(members), total, largest)
+                if too_large:
+                    raise refused('at %s, %s' % (name, too_large))
+            # tar.offset is where tarfile found no further header: only the end of the archive, zeros, may follow
+            tar.fileobj.seek(tar.offset)
+            for block in iter(lambda: tar.fileobj.read(tarfile.RECORDSIZE), b''):
+                if block.strip(b'\0'):
+                    raise refused('it holds more than its headers give: one gives a smaller size than its file has, '
+                                  'or something follows the end of the archive')
+            files, total = [], 0
+            for member in members:
+                data = tar.extractfile(member).read(member.size + 1)
+                total += len(data)
+                if len(data) != member.size or total > MAX_BUILD_BYTES:
+                    raise refused('%s holds another size than its header gives' % member.name)
+                files.append((member.name, data))
+            return files
+    except tarfile.TarError as e:
+        raise refused('its %s is not a whole tar archive: %s' % (BUILD_ARCHIVE, e))
+
+
+def over_limits(count, total, largest):
+    """Why `count` files of the build, `total` bytes in all, the largest `largest` bytes, are more than a copy takes,
+    or None if they are within MAX_BUILD_FILES and the sizes beside it."""
+    if count > MAX_BUILD_FILES or total > MAX_BUILD_BYTES or largest > MAX_BUILD_FILE_BYTES:
+        return ('its build is larger than a copy takes: %d files, %s, the largest %s (MAX_BUILD_FILES and the sizes '
+                'beside it in tools/demo_website.py)' % (count, website.megabytes(total), website.megabytes(largest)))
+    return None
+
+
 def add_build(folder, compiled):
-    """Put into the clone in `folder` the files of Lean's build that compile wrote into the folder `compiled`, once
-    handed_over() has checked them. NotCompiled if there are none, or compile said why it did not compile."""
+    """Put into the clone in `folder` the files of Lean's build that compile wrote into the folder `compiled`, in
+    BUILD_ARCHIVE, once handed_over() has checked and read them all. NotCompiled if there are none, or compile said
+    why it did not compile."""
     if os.path.islink(compiled) or not os.path.isdir(compiled):
         raise NotCompiled('its compile job handed nothing over: the log of that job says why')
     why = own_file(compiled, [NOT_COMPILED])
     if why:
         with open(why, encoding='utf-8', errors='replace') as f:
             raise NotCompiled(f.read(1000).strip() or 'it did not compile')
-    files = handed_over(compiled, lake_root(folder))
+    archive = own_file(compiled, [BUILD_ARCHIVE])
+    if not archive:
+        raise NotCompiled('its compile job handed over neither %s nor %s: the log of that job says why'
+                          % (BUILD_ARCHIVE, NOT_COMPILED))
+    files = handed_over(archive, lake_root(folder))
     if not files:
         raise NotCompiled('its compile job handed over no file of Lean’s build')
-    for path, source in files:
-        # copied after the clone was checked out, so newer than its .lean files: the page then takes the build
+    for path, data in files:
+        # written after the clone was checked out, so newer than its .lean files: the page then takes the build
         target = os.path.join(folder, *path.split('/'))
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        shutil.copyfile(source, target)
+        with open(target, 'wb') as f:
+            f.write(data)
 
 
 def staged(out, make):

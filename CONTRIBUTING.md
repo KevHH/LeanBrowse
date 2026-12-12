@@ -47,9 +47,9 @@ This part is about the demo site, which is made from this repository. Its files 
 
 The workflow `.github/workflows/website.yml` builds the demo site on the first day of each month or on demand: LeanBrowse with the seven public projects, each with its licence and authors, each at the commit pinned in `DEMO` in `tools/demo_website.py`. Moving a pin forward is a change to review, because compiling a project runs its code.
 
-Two projects, cliquefree and infinity-cosmos, are compiled so that their arrows are Lean's own: each in a job of its own (`demo_website.py compile`), which hands over only the files of Lean's build and the compiled blueprint.
+Two projects, cliquefree and infinity-cosmos, are compiled so that their arrows are Lean's own: each in a job of its own (`demo_website.py compile`), which hands over only the files of Lean's build and the compiled blueprint, in one archive, `build.tar`: GitHub's upload-artifact refuses the colons in their names.
 
-A separate job, with a fresh checkout, fetches every project again, checks what was handed over, and puts the site together (`demo_website.py assemble`); only then is it published on GitHub Pages, once the owner chooses **GitHub Actions** under **Settings → Pages**. The checks build no Lean. [Design principle 2](docs/design.md#2-read-the-source-never-run-lean) says why.
+A separate job, with a fresh checkout, fetches every project again, checks each file in that archive before writing any, and puts the site together (`demo_website.py assemble`); only then is it published on GitHub Pages, once the owner chooses **GitHub Actions** under **Settings → Pages**. The checks build no Lean. [Design principle 2](docs/design.md#2-read-the-source-never-run-lean) says why.
 
 The published site is a website with LeanBrowse in `demo/`. Its front page is `site.html`, and `docs.html` shows the documents of `docs/`, made from their Markdown by `tools/docs_html.py` each time the site is built, in the frame of `docs-page.html` with the website's bar at the top. The same script makes the `docs.html` of a release's download, with a plain bar that leads back to LeanBrowse.
 

@@ -7,12 +7,13 @@
 # arrows are Lean's own. That runs their code, and their dependencies', so each compiles in a job of its own
 # (compile), with only a read-only token, which is not left in the checkout, no access to GitHub Pages, and nothing
 # of LeanBrowse but its Python tools and the Markdown of docs/: whatever the code does stays on that job's machine.
-# The job hands over only the files of Lean's build that a copy reads. A fresh job on another machine (assemble),
-# with a fresh checkout, takes them as data, outside LeanBrowse's folder, checked one by one (handed_over in
-# tools/demo_website.py), fetches every project again, and puts the site together; then deploy publishes it. The
-# other five projects are read from their text, and the page says so. In a Linux container on 7 December 2026,
-# putting the site together with the two compiled took 6 to 7 minutes; a run on GitHub's machines has not been
-# timed.
+# The job hands over only the files of Lean's build that a copy reads, in one archive, build.tar: LeanArchitect names
+# a file after its label, which mostly holds a colon, and upload-artifact refuses a colon in a file's name. A fresh
+# job on another machine (assemble), with a fresh checkout, takes the archive as data, outside LeanBrowse's folder,
+# checks its files one by one and writes none until all are checked (handed_over in tools/demo_website.py), fetches
+# every project again, and puts the site together; then deploy publishes it. The other five projects are read from
+# their text, and the page says so. In a Linux container on 7 December 2026, putting the site together with the two
+# compiled took 6 to 7 minutes; a run on GitHub's machines has not been timed.
 #
 # A project that cannot be fetched or read is left out and the others are published; one that does not compile, or
 # whose build is refused, is published from its text. A project that does not compile fails its compile job, which
@@ -80,8 +81,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.project }}
-          path: ${{ runner.temp }}/compiled
-          include-hidden-files: true # the build is in .lake/build
+          path: ${{ runner.temp }}/compiled    # build.tar or NOT-COMPILED.txt: plain names, which it takes
           if-no-files-found: ignore  # assemble then says that the project's job handed nothing over
           retention-days: 1
 
