@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import unicodedata
 
 import cache
 import demo_website
@@ -104,18 +105,38 @@ def member(name, data=b'', kind=tarfile.REGTYPE, size=None, **fields):
     return info, data
 
 
+def gnu_header(name, kind, size=0, at=None, put=b''):
+    """One header block in GNU's form, as tarfile writes it, with the bytes `put` at offset `at` and its checksum
+    mended: a header that tarfile would not write."""
+    info = tarfile.TarInfo(name)
+    info.type, info.size = kind, size
+    block = bytearray(info.tobuf(tarfile.GNU_FORMAT, 'utf-8', 'surrogateescape'))
+    if at is not None:
+        block[at:at + len(put)] = put
+        block[148:156] = b' ' * 8
+        block[148:156] = b'%06o\0 ' % sum(block)
+    return bytes(block)
+
+
+def ignores_case(folder):
+    """Whether the file system of `folder` takes a name in another case for the same one, as macOS's does."""
+    write_tree(folder, {'Case-Probe': ''})
+    return os.path.exists(os.path.join(folder, 'case-probe'))
+
+
 def demo_sources(folder, outside, colons):
     """Small git repositories that stand for the public projects of the demo, each with what can go wrong: their
-    lines of DEMO, each pinned to the project's last commit, but Good to the one before it, Unpinned to HEAD and the
-    missing Missing to 40 zeros. `outside`: a folder outside them, which Escaping's .lake/build leads to. `colons`:
-    the project whose text Compiled has, as with_colons() wrote it."""
+    lines of DEMO, a compiled one first, each pinned to the project's last commit, but Good to the one before it,
+    Unpinned to HEAD and the missing Missing to 40 zeros. `outside`: a folder outside them, which Escaping's
+    .lake/build leads to. `colons`: the project whose text Compiled has, as with_colons() wrote it."""
     apache = read_text(ROOT, 'LICENSE')
     projects = {
+        'Compiled': dict(FORGED, LICENSE=apache),        # first, as in DEMO; compiled by FAKE_LAKE, after its own
+                                                         # .lake is removed
         'Good': {'LICENSE': apache},
         'Relicensed': {'LICENSE': 'MIT License\n\nPermission is hereby granted, free of charge…\n'},
         'Linked': {},                                    # its LICENSE leads to a file outside the project
         'Plain': {'LICENSE': apache, 'A.lean': 'theorem a : True := trivial\n'},       # no LeanArchitect
-        'Compiled': dict(FORGED, LICENSE=apache),        # compiled by FAKE_LAKE, after its own .lake is removed
         'Broken': {'LICENSE': apache, 'FAIL_BLUEPRINT': ''},   # its lake build :blueprint fails halfway
         'Forged': dict(FORGED, LICENSE=apache),          # not compiled: read from its text alone
         'Escaping': {'LICENSE': apache, 'FAIL_BLUEPRINT': ''},  # .lake/build leads out of it; its build fails
@@ -250,7 +271,8 @@ def demo_checks(browser, tmp):
           and 'not a full commit' in left_out['Unpinned'],
           'the demo leaves out a project that cannot be fetched, one pinned to no commit, one whose licence changed '
           'or is a link, and one without LeanArchitect, goes on with the others, and ends with exit status 1')
-    about, pin = (listed[0]['folder'] if listed else ''), lines['Good'][2]
+    about = next((entry['folder'] for entry in listed if entry['id'] == 'good'), '')
+    pin = lines['Good'][2]
     check(about == 'Apache-2.0 · A. Author · someone/Good on GitHub at ' + pin[:8]
           and 'Later.lean' not in read_text(app, 'data', 'good.js')
           and read_text(app, 'data', 'good-LICENSE.txt') == read_text(ROOT, 'LICENSE'),
@@ -290,6 +312,7 @@ def demo_checks(browser, tmp):
 
     build_refused(tmp, sources, compiled, lines['Compiled'])
     archive_refusals(tmp)
+    empty_build(tmp)
     output_kept_short()
     git_problems_leave_out()
     usage_lines()
@@ -323,7 +346,9 @@ def archive_refusals(tmp):
     lib, module = 'lean/.lake/build/lib/lean/', 'lean/.lake/build/blueprint/module/A.artifacts/'
     fine = [member(lib + 'A.ilean', b'{}'), member(module + 'bp:a.tex', b'a')]
     not_build, larger = 'is not a file of Lean’s build', 'larger than a copy takes'
-    not_tar = 'not a whole tar archive'
+    not_tar, too_long = 'not a whole tar archive', 'longer than file systems take'
+    outside = os.path.join(folder, 'outside')             # where the links in a clone lead
+    blind = ignores_case(os.path.join(folder, 'probe'))
     cases = {                                             # what is handed over, why it is refused, a limit lowered
         'a symbolic link': (fine + [member(lib + 'B.ilean', kind=tarfile.SYMTYPE, linkname=escaped)],
                             'is a symbolic link', None),
@@ -359,11 +384,47 @@ def archive_refusals(tmp):
         # with MAX_BUILD_BYTES at 1, a build.tar may hold some 20.5 MB of headers and the end of the archive
         'an archive larger than its files can make it': (b'\0' * 20600000, 'build.tar is larger',
                                                          ('MAX_BUILD_BYTES', 1)),
+        # names refused for their length before any other rule reads them: a rule's regular expression, or the
+        # folders of a deep name, could take seconds and GB on one of megabytes
+        'a long name': (fine + [member(module + '.artifacts/' * 1000 + 'x', b'x')], too_long, None),
+        'a deep name': (fine + [member(lib + 'a/' * 100 + 'x.ilean', b'{}')], too_long, None),
+        'a long part of a name': (fine + [member(lib + 'x' * 300 + '.ilean', b'{}')], too_long, None),
+        # within the limits, but too long for the disk, with the folder of the clone before it
+        'a name too long for the disk': (fine + [member(lib + ('p' * 199 + '/') * 20 + 'x' * 64 + '.ilean', b'{}')],
+                                         'could not be written', None),
+        # names that macOS takes for the same file
+        'names that differ in case alone': (fine + [member(lib + 'a.ilean', b'{}')], 'twice', None),
+        'names that differ in Unicode normalisation alone': (
+            fine + [member(lib + unicodedata.normalize(form, 'é') + '.ilean', b'{}') for form in ('NFC', 'NFD')],
+            'twice', None),
+        # archives on which tarfile raises more than TarError
+        'a chain of 2000 pax headers': (
+            b''.join(member('././@PaxHeader', b'13 comment=c\n', kind=tarfile.XHDTYPE)[0]
+                     .tobuf(tarfile.USTAR_FORMAT, 'utf-8', 'surrogateescape') + b'13 comment=c\n'.ljust(512, b'\0')
+                     for _ in range(2000)) + tar_bytes(fine), not_tar, None),
+        'a sparse map that is no number': (
+            tar_bytes([member(lib + 'A.ilean', b'x', pax_headers={'GNU.sparse.map': 'zz'})]), not_tar, None),
+        'an old sparse header that claims an extension': (
+            gnu_header(lib + 'A.ilean', tarfile.GNUTYPE_SPARSE, at=482, put=b'\1'), not_tar, None),
+        # a long name whose header gives a size below 0, in base 256: Python 3.9's tarfile raises ValueError, and
+        # later ones stop there, before the bytes that follow
+        'a size below 0': (gnu_header('././@LongLink', tarfile.GNUTYPE_LONGNAME, at=124,
+                                      put=b'\xff' + (256 ** 11 - 1024).to_bytes(11, 'big'))
+                           + b'Z' * 512 + tar_bytes(fine), (not_tar, 'more than its headers give'), None),
+        'an empty archive': (b'\0' * tarfile.RECORDSIZE, 'no file of Lean’s build', None),
+        # links in the clone, which assemble must not write through: a .lake that leads out of it, and on a file
+        # system that ignores case, as macOS's, a .LAKE, which remove_builds() leaves, as the clone could commit it
+        'a link .lake in the clone': (fine, 'outside the clone’s .lake/build', None, '.lake'),
+        'a link .LAKE, which macOS takes for .lake': (fine, 'outside the clone’s .lake/build' if blind else None,
+                                                      None, '.LAKE'),
     }
     wrong = []
-    for case, (members, reason, limit) in [('fine', (fine, None, None))] + list(cases.items()):
+    for case, (members, reason, limit, *link) in [('fine', (fine, None, None))] + list(cases.items()):
         clone, handed = os.path.join(folder, case, 'clone'), os.path.join(folder, case, 'handed')
         write_tree(clone, {'lean/lakefile.toml': 'name = "a"\n'})
+        if link:
+            os.makedirs(os.path.join(outside, case))
+            os.symlink(os.path.join(outside, case), os.path.join(clone, 'lean', link[0]))
         os.makedirs(handed)
         write_tar(os.path.join(handed, BUILD_TAR), members)
         lowered, value = limit or ('MAX_BUILD_FILES', demo_website.MAX_BUILD_FILES)
@@ -373,17 +434,39 @@ def archive_refusals(tmp):
             said = None
         except demo_website.NotCompiled as why:
             said = str(why)
+        except Exception as e:                    # anything else leaves the project out, not published from its text
+            said, reason = 'not refused: %s: %s' % (type(e).__name__, str(e)[:200]), 'never'
         written = {os.path.relpath(os.path.join(parent, name), clone).replace(os.sep, '/'): read_text(parent, name)
                    for parent, _, names in os.walk(clone) for name in names}
         expected = dict({'lean/lakefile.toml': 'name = "a"\n'},
                         **({lib + 'A.ilean': '{}', module + 'bp:a.tex': 'a'} if reason is None else {}))
-        if (said is None) != (reason is None) or (reason and reason not in said) or written != expected:
-            wrong.append('%s: %s' % (case, 'taken' if said is None else said))
-    check(not wrong and not os.path.exists(escaped),
+        reasons = reason if isinstance(reason, tuple) else (reason,)
+        if ((said is None) != (reason is None) or (reason and not any(one in said for one in reasons))
+                or (said and len(said) > 600) or written != expected):
+            wrong.append('%s: %s' % (case, 'taken' if said is None else said[:300]))
+    left = [os.path.join(parent, name) for parent, _, names in os.walk(outside) for name in names]
+    check(not wrong and not os.path.exists(escaped) and not left,
           'assemble takes a build.tar whose files, named with colons or not, are plain files of Lean’s build that a '
-          'copy reads, within the limits, and refuses any other whole, with the reason, before writing any of it: '
-          '%d cases, such as a link, a path with .., an absolute path, a device, too many files, a header over the '
-          'limit and one that gives too small a size' % len(cases) + (': %s' % '; '.join(wrong) if wrong else ''))
+          'copy reads, within the limits, and refuses any other whole, with the reason in a short message, before '
+          'writing any of it, or writing through a link: %d cases, such as a link, a path with .., an absolute path, '
+          'a device, too many files, a header over the limit, one that gives too small a size, a name of 11 kB, two '
+          'names in different cases, a chain of 2000 pax headers and an empty archive'
+          % len(cases) + (': %s' % '; '.join(wrong) if wrong else ''))
+
+
+def empty_build(tmp):
+    """A build with no file that a copy reads is not handed over as an empty build.tar, which assemble would refuse:
+    compile writes NOT_COMPILED, saying why."""
+    clone, out = os.path.join(tmp, 'empty-build', 'clone'), os.path.join(tmp, 'empty-build', 'out')
+    write_tree(clone, {'lakefile.toml': 'name = "a"\n', '.lake/build/lib/lean/A.olean': ''})
+    with patched(demo_website, 'compiled_clone', lambda project, source, tmp: (clone, '')):
+        status, _ = quietly(demo_website.compile_project, ('Empty', '', '0' * 40, 'Apache-2.0', ''), out)
+    names = sorted(os.listdir(out)) if os.path.isdir(out) else []
+    check(status == 1 and names == [demo_website.NOT_COMPILED]
+          and 'no file that a copy reads' in read_text(out, demo_website.NOT_COMPILED),
+          'a build with no file that a copy reads is not compiled, and compile says so in %s, rather than hand over '
+          'an empty %s' % (demo_website.NOT_COMPILED, BUILD_TAR) + ('' if names == [demo_website.NOT_COMPILED]
+                                                                    else ': %s, exit status %s' % (names, status)))
 
 
 def git_problems_leave_out():
@@ -692,16 +775,19 @@ def search_keeps_its_state(page, site):
 
 
 def demo_site_in_browser(browser, host, about, keys, colon_files):
-    """The demo site served from a subfolder, as on GitHub Pages: its menu, the warning on copies read from text,
-    Lean's own links in the copy whose build compile handed over with `colon_files` files named with colons, and the
+    """The demo site served from a subfolder, as on GitHub Pages: the project it opens without an address, its
+    menu, the warning on copies read from text, Lean's own links in the copy whose build compile handed over with `colon_files` files named with colons, and the
     website around it."""
     with web_server(host) as address:
         site = address + 'some/LeanBrowse/'
         page = new_page(browser)
         errors, requests = watch(page, console=True), []
         page.on('request', lambda request: requests.append(request.url))
-        page.goto(site + demo_website.APP + '/')
-        wait_until(page, 'isShowing', 'good')
+        page.goto(site + demo_website.APP + '/')            # no address: the page opens the first project listed
+        wait_until(page, 'isReady')
+        opened = page.evaluate('LeanBrowse.state.id')
+        first_warned = (page.is_visible('.tools[data-for="map"] .from-text'),
+                        'read from the source text, not from the compiled blueprint' in ask(page, 'text', '.welcome'))
         page.click('#project > button')
         menu = ask(page, 'text', '#project-menu')
         warned = {}
@@ -721,6 +807,11 @@ def demo_site_in_browser(browser, host, about, keys, colon_files):
     is_right = warned == {'compiled': (False, False), 'broken': (True, True), 'good': (True, True)}
     check(is_right, 'on the site, a copy with its compiled blueprint has no warning; one read from its text says '
           'so over the map and on the start panel' + ('' if is_right else ' %s' % warned))
+    first = demo_website.DEMO[0][0]
+    check(first in demo_website.BUILT and opened == keys[0] and first_warned == (False, False),
+          'the demo opens, without an address, on the project it lists first, a compiled one, with no warning about '
+          'arrows from the text: DEMO lists first %s, which is one of BUILT; here the stand-in %s opens (%s)'
+          % (first, opened, 'no warning' if first_warned == (False, False) else 'warned'))
     labels = [label for label, _ in found['results']]
     by_lean = [flags & build for user, used_one, flags in found['links']
                if labels[user] == 'bp:lem-uses-instance' and labels[used_one] == 'bp:inst-zero']

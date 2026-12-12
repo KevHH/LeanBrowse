@@ -58,17 +58,22 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
 
 import cache
 import docs_html
 import website
 from website import LeftOut, ROOT, add_copy, attempt, own_path, printable
 
-# The public demo: (folder, repository, commit, licence, authors), in the order of the project menu; the first opens
-# first. Each licence was read in the project's LICENSE on 7 December 2026, and the authors in the file named after
-# them. Each project is pinned to the commit the demo was last built from: its text is published and, for those of
-# BUILT, its code is run, so moving a pin forward is a change to review, after reading what changed in the project.
+# The public demo: (folder, repository, commit, licence, authors), in the order of the project menu and of the cards
+# on the front page; the first opens first. It is one of BUILT, so that the demo opens on Lean's own arrows, without
+# the warning about arrows from the text (tools/checks/demo_site.py checks it); cliquefree is small too. Each licence
+# was read in the project's LICENSE on 7 December 2026, and the authors in the file named after them. Each project is
+# pinned to the commit the demo was last built from: its text is published and, for those of BUILT, its code is run,
+# so moving a pin forward is a change to review, after reading what changed in the project.
 DEMO = [
+    ('cliquefree', 'https://github.com/ed359/cliquefree',
+     '40a7ec158d5f88bb23f16ad1d13c74814082a095', 'Apache-2.0', 'Ewan Davies'),          # lean/formalization.yaml
     ('PrimeNumberTheoremAnd', 'https://github.com/AlexKontorovich/PrimeNumberTheoremAnd',
      'a4fb6989b07e9c76b511807ae93e33e25b820e9b', 'Apache-2.0', 'Alex Kontorovich, Terence Tao'),    # CITATION.cff
     ('HironakaLean-public', 'https://github.com/daattavya98/HironakaLean-public',
@@ -83,8 +88,6 @@ DEMO = [
     ('infinity-cosmos', 'https://github.com/emilyriehl/infinity-cosmos',
      '89d7dc3ed861824535e540da489a46469dcc8e56', 'Apache-2.0',
      'Emily Riehl, Dominic Verity'),                                                       # blueprint/src/print.tex
-    ('cliquefree', 'https://github.com/ed359/cliquefree',
-     '40a7ec158d5f88bb23f16ad1d13c74814082a095', 'Apache-2.0', 'Ewan Davies'),          # lean/formalization.yaml
 ]
 # The projects of DEMO that compile builds, chosen by the owner on 7 December 2026: the two whose arrows gain most
 # from Lean's own graph for the least building. .github/workflows/website.yml compiles the same; tools/checks/demo_site.py
@@ -99,6 +102,10 @@ OUTPUT_LIMIT = 100_000                           # bytes
 # scale, a copy of formal-mathfin, the largest project of DEMO, holds some 3,400 files and 34 MB with its build (its
 # traces among them, cut down to their fingerprints), and no file of any project of DEMO is above 1 MB.
 MAX_BUILD_FILES, MAX_BUILD_FILE_BYTES, MAX_BUILD_BYTES = 10_000, 10_000_000, 100_000_000
+# The longest name of a file of the build that assemble takes, and of one part of it, in bytes: what file systems
+# usually take. It takes none deeper than cache.DEPTH_LIMIT folders either. Checked first, these keep each rule that
+# reads the name quick.
+MAX_NAME_BYTES, MAX_PART_BYTES = 4096, 255
 BUILD_ARCHIVE = 'build.tar'                      # what compile writes, holding the files of the build, if it compiled
 NOT_COMPILED = 'NOT-COMPILED.txt'                # what compile writes, saying why, when it did not compile
 # What a member of BUILD_ARCHIVE is, by its type, when it is not a plain file
@@ -391,6 +398,8 @@ def build_files(clone, root):
             path = os.path.relpath(full, clone).replace(os.sep, '/')
             if is_build_file(path, root) and os.path.isfile(full) and not os.path.islink(full):
                 files.append((path, full))
+    if not files:                                # then compile writes NOT_COMPILED, not an empty BUILD_ARCHIVE
+        raise NotCompiled('its build holds no file that a copy reads')
     sizes = [os.path.getsize(full) for _, full in files]
     too_large = over_limits(len(files), sum(sizes), max(sizes, default=0))
     if too_large:
@@ -402,9 +411,11 @@ def handed_over(archive, root):
     """The files in `archive`, the BUILD_ARCHIVE that compile wrote for a project whose lakefile is in its folder
     `root`: [(path in the project, its bytes)]. It comes from a job that ran the project's code, so the whole of it
     is refused, with NotCompiled and the member that is wrong, unless each member is a plain file of the build that a
-    copy reads, at a relative path with no '..', there once, and they are within MAX_BUILD_FILES and the sizes beside
-    it: as their headers say, before any is read, and again as each is read. tarfile extracts nothing, and nothing in
-    it is ever run: add_build() writes the files, into the clone's .lake/build, once all are read."""
+    copy reads, at a relative path with no '..', within MAX_NAME_BYTES, MAX_PART_BYTES and cache.DEPTH_LIMIT, there
+    once even where case and Unicode normalisation are ignored, and they are within MAX_BUILD_FILES and the sizes
+    beside it: as their headers say, before any is read, and again as each is read. An archive that tarfile cannot
+    read is refused too. tarfile extracts nothing, and nothing in it is ever run: add_build() writes the files, into
+    the clone's .lake/build, once all are read."""
     def refused(why):
         return NotCompiled('what its compile job handed over was refused: %s' % why)
     # Each file adds 2 kB at most to the archive (its header, one for a long name, and their padding), and the end of
@@ -415,50 +426,65 @@ def handed_over(archive, root):
                       % (BUILD_ARCHIVE, website.megabytes(size)))
     try:
         with tarfile.open(archive, 'r:') as tar:      # 'r:', never compressed: no decompressor starts
-            members, names, folders, total, largest = [], set(), set(), 0, 0
-            while True:                               # header by header, so that a limit stops it early
-                member = tar.next()
-                if member is None:
-                    break
-                name = member.name
+            members, total, largest = [], 0, 0
+            for member in tar:                        # header by header, so that a limit stops it early
+                name, shown = member.name, shortened(member.name)
+                # first, before any rule reads more of the name: a long or deep one makes them slow, or large
+                if (len(name) > MAX_NAME_BYTES or name.count('/') > cache.DEPTH_LIMIT
+                        or len(name.encode('utf-8', 'surrogatepass')) > MAX_NAME_BYTES
+                        or any(len(part.encode('utf-8', 'surrogatepass')) > MAX_PART_BYTES
+                               for part in name.split('/'))):
+                    raise refused('%s is longer than file systems take (%d bytes, %d in one part), or deeper than '
+                                  '%d folders' % (shown, MAX_NAME_BYTES, MAX_PART_BYTES, cache.DEPTH_LIMIT))
                 if name.startswith('/'):
-                    raise refused('%s is an absolute path' % name)
+                    raise refused('%s is an absolute path' % shown)
                 if '\0' in name or '\\' in name or (os.name == 'nt' and ':' in name):   # C:x would leave the folder
-                    raise refused('%s holds a NUL or a backslash, or on Windows a colon' % name)
+                    raise refused('%s holds a NUL or a backslash, or on Windows a colon' % shown)
                 if {'', '.', '..'} & set(name.split('/')):
-                    raise refused("%s holds '..', '.' or an empty part" % name)
+                    raise refused("%s holds '..', '.' or an empty part" % shown)
                 if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.issparse():
-                    raise refused('%s is %s, not a plain file' % (name, NOT_PLAIN.get(member.type, 'something else')))
+                    raise refused('%s is %s, not a plain file' % (shown, NOT_PLAIN.get(member.type, 'something else')))
                 if not is_build_file(name, root):
-                    raise refused('%s is not a file of Lean’s build that a copy reads' % name)
-                parents = {name[:i] for i, c in enumerate(name) if c == '/'}
-                if name in names or name in folders or parents & names:
-                    raise refused('%s is in it twice, as a file or as a folder' % name)
+                    raise refused('%s is not a file of Lean’s build that a copy reads' % shown)
                 if member.size < 0:
-                    raise refused('the header of %s gives a size below 0' % name)
+                    raise refused('the header of %s gives a size below 0' % shown)
                 members.append(member)
-                names.add(name)
-                folders |= parents
                 total, largest = total + member.size, max(largest, member.size)
                 too_large = over_limits(len(members), total, largest)
                 if too_large:
-                    raise refused('at %s, %s' % (name, too_large))
+                    raise refused('at %s, %s' % (shown, too_large))
             # tar.offset is where tarfile found no further header: only the end of the archive, zeros, may follow
             tar.fileobj.seek(tar.offset)
             for block in iter(lambda: tar.fileobj.read(tarfile.RECORDSIZE), b''):
                 if block.strip(b'\0'):
                     raise refused('it holds more than its headers give: one gives a smaller size than its file has, '
                                   'or something follows the end of the archive')
+            # The same name twice, or a file that is a folder too, refused as a file system that ignores case and
+            # Unicode normalisation, as macOS's does, would mix them up. With '/' as the least character, a name
+            # sorts just before the names in its folder.
+            keys = sorted((unicodedata.normalize('NFD', unicodedata.normalize('NFD', member.name).casefold())
+                           .replace('/', '\0'), member.name) for member in members)
+            for (key, _), (next_key, name) in zip(keys, keys[1:]):
+                if next_key == key or next_key.startswith(key + '\0'):
+                    raise refused('%s is in it twice, as a file or as a folder, where case and Unicode '
+                                  'normalisation are ignored' % shortened(name))
             files, total = [], 0
             for member in members:
                 data = tar.extractfile(member).read(member.size + 1)
                 total += len(data)
                 if len(data) != member.size or total > MAX_BUILD_BYTES:
-                    raise refused('%s holds another size than its header gives' % member.name)
+                    raise refused('%s holds another size than its header gives' % shortened(member.name))
                 files.append((member.name, data))
             return files
-    except tarfile.TarError as e:
-        raise refused('its %s is not a whole tar archive: %s' % (BUILD_ARCHIVE, e))
+    # tarfile raises more than TarError on a broken archive: ValueError, IndexError, RecursionError or OSError
+    except (tarfile.TarError, ValueError, IndexError, RecursionError, OSError) as e:
+        raise refused('its %s is not a whole tar archive: %s'
+                      % (BUILD_ARCHIVE, shortened('%s: %s' % (type(e).__name__, e))))
+
+
+def shortened(text):
+    """`text`, which can come from a project, cut to 200 characters for a message."""
+    return text if len(text) <= 200 else text[:200] + '…'
 
 
 def over_limits(count, total, largest):
@@ -472,8 +498,9 @@ def over_limits(count, total, largest):
 
 def add_build(folder, compiled):
     """Put into the clone in `folder` the files of Lean's build that compile wrote into the folder `compiled`, in
-    BUILD_ARCHIVE, once handed_over() has checked and read them all. NotCompiled if there are none, or compile said
-    why it did not compile."""
+    BUILD_ARCHIVE, once handed_over() has checked and read them all, and each would be written inside the clone's
+    .lake/build. NotCompiled if there are none, if compile said why it did not compile, or if any is refused or
+    cannot be written: then none of them is left in the clone."""
     if os.path.islink(compiled) or not os.path.isdir(compiled):
         raise NotCompiled('its compile job handed nothing over: the log of that job says why')
     why = own_file(compiled, [NOT_COMPILED])
@@ -484,15 +511,28 @@ def add_build(folder, compiled):
     if not archive:
         raise NotCompiled('its compile job handed over neither %s nor %s: the log of that job says why'
                           % (BUILD_ARCHIVE, NOT_COMPILED))
-    files = handed_over(archive, lake_root(folder))
+    root = lake_root(folder)
+    files = handed_over(archive, root)
     if not files:
         raise NotCompiled('its compile job handed over no file of Lean’s build')
-    for path, data in files:
-        # written after the clone was checked out, so newer than its .lean files: the page then takes the build
-        target = os.path.join(folder, *path.split('/'))
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, 'wb') as f:
-            f.write(data)
+    # On macOS, which ignores case, a link .LAKE that the repository commits would stand for .lake, which
+    # remove_builds() removed, and lead out of the clone: each file must land in the clone's own .lake/build
+    build = os.path.join(os.path.realpath(os.path.join(folder, *root.split('/'))), '.lake', 'build')
+    for path, _ in files:
+        parent = os.path.realpath(os.path.dirname(os.path.join(folder, *path.split('/'))))
+        if parent != build and not parent.startswith(build + os.sep):
+            raise NotCompiled('what its compile job handed over was refused: %s would be written outside the '
+                              'clone’s .lake/build, through a link' % shortened(path))
+    try:
+        for path, data in files:
+            # written after the clone was checked out, so newer than its .lean files: the page then takes the build
+            target = os.path.join(folder, *path.split('/'))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, 'wb') as f:
+                f.write(data)
+    except OSError as e:
+        remove_builds(folder)
+        raise NotCompiled('what its compile job handed over could not be written: %s' % shortened(str(e)))
 
 
 def staged(out, make):
