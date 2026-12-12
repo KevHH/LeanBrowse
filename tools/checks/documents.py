@@ -17,8 +17,7 @@ LeanArchitect links to its repository, LEANARCHITECT, where it is first named: i
 LONG_GUIDES, and in PAGE_MENTIONS, on the front page of the website and on the page's start screen, whose link opens a
 new tab and sends no referrer. A mention in code, in a heading or in the text of a longer link, such as [LeanArchitect
 features](…), does not count, nor does one in a table row that CROWDED names: the next one has the link. The pages are
-read as HTML, without a browser; one that is not there, as site.html in a download and in the public repository, is
-passed over.
+read as HTML, without a browser; one that is not there, as site.html in a download, is passed over.
 
 AGENT_PAGE sends an agent through the setup of SETUP_GUIDE, and repeats some of its code, which must not drift from
 it. Each lake command in the code of AGENT_PAGE is in the code of SETUP_GUIDE too, as a line of a code block or as

@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- The LeanBrowse website. `python3 tools/demo_website.py assemble OUT` makes it the front page of the site,
+     OUT/index.html, with LeanBrowse itself in OUT/demo/. Its bar at the top and its foot also frame OUT/docs.html,
+     which tools/docs_html.py makes from docs/*.md in docs-page.html. Each name in double braces is filled in then:
+     the version, title, abstract, authors, licence and address on GitHub from CITATION.cff, with the address of its
+     raw files made from that, and the demo's projects from tools/demo_website.py and the copies it made. The page
+     runs no script and asks nothing of another site. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="{{abstract}}">
+<title>{{title}}</title>
+<link rel="stylesheet" href="css/docs.css">
+<link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+<header class="site-head">
+  <div class="wrap">
+    <a class="brand" href="index.html"><span class="logo" aria-hidden="true">⌕</span>{{title}}<span class="version">v{{version}}</span></a>
+    <nav class="site-nav" aria-label="Site">
+      <a href="#demo">Demo</a>
+      <a href="docs.html">Documentation</a>
+      <a href="#download">Download</a>
+      <a href="#contribute">Contribute</a>
+      <a href="{{repository}}">GitHub<span aria-hidden="true"> ↗</span></a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <p class="eyebrow">For Lean 4 blueprints made with <a href="https://github.com/hanwenzhu/LeanArchitect">LeanArchitect</a></p>
+      <p class="hint"><a href="#leanarchitect">Not using LeanArchitect yet?</a></p>
+      <h1>A <em>foldable</em> dependency map for large Lean blueprints</h1>
+      <p class="lead">{{abstract}}</p>
+      <div class="actions">
+        <a class="button primary" href="demo/index.html">Try the demo</a>
+        <a class="button" href="#download">Download</a>
+        <a class="button quiet" href="docs.html">Documentation</a>
+      </div>
+      <figure class="shot">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/images/map-dark.png">
+          <img src="docs/images/map-light.png" alt="The map of a project with six chapters. One chapter is open and shows five results. A lemma is selected. Lines lead to it from what it needs, and the panel on the right shows its statement and lists what it needs and what uses it.">
+        </picture>
+        <figcaption>The public project <a href="https://github.com/ed359/cliquefree">cliquefree</a> by Ewan Davies (Apache-2.0), with one chapter open and one lemma selected.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="why">
+    <div class="wrap">
+      <p class="eyebrow">Why</p>
+      <h2>Large dependency graphs can be hard to follow in one picture</h2>
+      <p class="section-lead">A blueprint site draws every result in one graph. LeanBrowse shows the chapters first, and you open the parts you need. An arrow points from a result to each result that uses it.</p>
+      <div class="features">
+        <article>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><rect x="7" y="10" width="10" height="7" rx="1.5"/></svg>
+          <h3>Organised by the outline</h3>
+          <p>Chapters and sections are boxes that open in place. You can show only the main results, or all of them.</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h15m-3-3 3 3-3 3"/><path d="M3 17h12" stroke-dasharray="2.5 2.5"/><path d="m15 14 3 3-3 3z"/></svg>
+          <h3>The source of each arrow</h3>
+          <p>A solid arrow means the use appears in the Lean code, or Lean recorded it. A dotted arrow means it is declared only in the blueprint.</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 15h7"/></svg>
+          <h3>Statement, proof and code together</h3>
+          <p>Each result is shown beside the results it depends on and those that use it. The blueprint can also be read as a document with typeset mathematics.</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
+          <h3>Nothing to install</h3>
+          <p>A web page that reads the project's files in the browser. It needs no Lean and no server, and uploads nothing.</p>
+        </article>
+      </div>
+      <p class="aside">LeanBrowse does not run Lean and does not check proofs. To check them, run <code>lake build</code>. <a href="docs.html#limitations">Known limitations</a>.</p>
+    </div>
+  </section>
+
+  <section id="demo">
+    <div class="wrap">
+      <p class="eyebrow">Demo</p>
+      <h2>Examples from public projects</h2>
+      <p class="section-lead">Each is a copy of a public <a href="https://github.com/hanwenzhu/LeanArchitect">LeanArchitect</a> project, published under its own licence. Projects compiled for this site show Lean's own dependencies. The others are read from their source text, and the page notes this.</p>
+      <div class="projects">
+{{projects}}
+      </div>
+      <p class="aside">Copied on {{copied}}. To put a map of your own project on a website, see <a href="docs.html#user-guide/publish-a-map">Publish a map</a>.</p>
+    </div>
+  </section>
+
+  <section id="leanarchitect">
+    <div class="wrap">
+      <h2>Not using LeanArchitect yet?</h2>
+      <p class="section-lead"><a href="https://github.com/hanwenzhu/LeanArchitect">LeanArchitect</a> generates the blueprint of a Lean project from <code>@[blueprint]</code> tags on its definitions and theorems. LeanBrowse reads those tags.</p>
+      <p class="section-lead">To have an AI agent set up LeanArchitect in your project, give it <a href="{{raw}}/v{{version}}/docs/for-your-agent.md">this file</a> and ask it to follow “Set up LeanArchitect” (<a href="docs.html#for-your-agent/set-up-leanarchitect">read it here</a>). Or follow the steps in <a href="docs.html#getting-started/3-prepare-a-project">Getting started</a> yourself.</p>
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="wrap">
+      <h2>LeanBrowse for your own project</h2>
+      <h3 class="route">With nothing to install</h3>
+      <ul class="section-lead">
+        <li><a href="demo/index.html">Open the demo</a></li>
+        <li>Click the project's name at the top left</li>
+        <li>Then “Open a folder…”</li>
+        <li>Pick the folder that holds your project's <code>lakefile</code></li>
+      </ul>
+      <p class="section-lead">If the browser asks to “upload” the files, that is its usual word for handing them to a page. Nothing leaves your computer, and the files are only read in this tab.</p>
+      <h3 class="route">Use offline</h3>
+      <div class="split">
+        <div>
+          <p class="section-lead">The download is a folder of plain files that opens in your browser. It adds:</p>
+          <ul class="section-lead">
+            <li><code>tools/serve.py</code> (faster, and lets you edit)</li>
+            <li><code>tools/cache.py</code> (keeps a project in the menu)</li>
+            <li><code>tools/website.py</code> (publishes a map)</li>
+          </ul>
+          <div class="actions">
+            <a class="button primary" href="{{repository}}/releases/tag/v{{version}}">Download v{{version}}</a>
+            <a class="button quiet" href="docs.html#release-notes">Release notes</a>
+          </div>
+          <p class="aside">To prepare a project, see <a href="docs.html#getting-started">Getting started</a>.</p>
+        </div>
+        <ol class="steps">
+          <li><b>Unpack the ZIP.</b></li>
+          <li><b>Double-click <code>index.html</code>.</b><span>A small example project opens.</span></li>
+          <li><b>Click the project's name, then “Open a folder…”</b><span>and pick the folder that holds your project's <code>lakefile</code>. Its files are read in the browser tab, and nothing is uploaded.</span></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section id="contribute">
+    <div class="wrap">
+      <p class="eyebrow">Contribute</p>
+      <h2>Contributing</h2>
+      <p class="section-lead">LeanBrowse is plain HTML, CSS and JavaScript, with no build step. Its checks open the real page in a hidden browser.</p>
+      <div class="links">
+        <a class="card-link" href="{{repository}}/blob/main/CONTRIBUTING.md"><b>Contributing guide</b><span>How to set up, run the checks, and the rules for a change.</span></a>
+        <a class="card-link" href="{{repository}}/issues"><b>Report a problem</b><span>Issues on GitHub.</span></a>
+        <a class="card-link" href="docs.html#algorithms"><b>How it works</b><span>How arrows are found and how the map is drawn.</span></a>
+        <a class="card-link" href="{{repository}}/blob/main/CITATION.cff"><b>Cite it</b><span>{{authors}}. {{title}}, version {{version}}.</span></a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <span class="brand"><a class="logo-link" href="index.html" aria-label="{{title}} website"
+      title="{{title}} website"><span class="logo" aria-hidden="true">⌕</span></a>{{title}} {{version}}</span>
+    <span>{{license}}</span>
+    <nav aria-label="More">
+      <a href="{{repository}}/blob/main/LICENSE">Licence</a>
+      <a href="{{repository}}/blob/main/NOTICE">Notice</a>
+      <a href="{{repository}}">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

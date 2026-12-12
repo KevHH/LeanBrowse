@@ -213,8 +213,8 @@ def only_what_is_committed(tmp):
 
 def sources_of_the_repository(folder, tmp):
     """--sources puts into a new folder the files of the public repository: the package's, but with no docs.html and
-    the page's links to the Markdown as in LeanBrowse's folder, and what makes the package, checks.yml and
-    .gitignore. It refuses a folder that is not empty."""
+    the page's links to the Markdown as in LeanBrowse's folder, and what makes the package, the website's files,
+    checks.yml and .gitignore. It refuses a folder that is not empty."""
     def files(top):
         return sorted(os.path.relpath(os.path.join(parent, name), top).replace(os.sep, '/')
                       for parent, _, names in os.walk(top) for name in names)
@@ -236,8 +236,8 @@ def sources_of_the_repository(folder, tmp):
     check(not said and held == wanted and 'not empty' in again and page
           and all(text(out, name) == text(ROOT, name) for name in page),
           'python3 tools/release.py --sources OUT puts the %d files of the public repository into OUT: the '
-          'package’s with the page’s links to the Markdown and no docs.html, what makes the package, checks.yml and '
-          '.gitignore%s' % (len(held), ' (%s)' % said if said else ''))
+          'package’s with the page’s links to the Markdown and no docs.html, what makes the package, the website’s '
+          'files, checks.yml and .gitignore%s' % (len(held), ' (%s)' % said if said else ''))
 
 
 def published_map_has_docs(folder, tmp):

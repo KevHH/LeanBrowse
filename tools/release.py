@@ -7,7 +7,8 @@
 This makes OUT/LeanBrowse-v<version>/ and OUT/LeanBrowse-v<version>.zip, with the version that CITATION.cff gives,
 and stops if either is there already. With --sources it puts into OUT, new or empty, the files of the public
 repository instead (sources()): the same files with their links to the Markdown and no docs.html, the files that make
-the download, .github/workflows/checks.yml and .gitignore. Only the download and the website are made into HTML.
+the download, the website's files, .github/workflows/checks.yml and .gitignore: what a clone of it holds, and none
+of the owner's files, which git ignores. Only the download and the website are made into HTML.
 
 The package holds the files that GOES_IN lists, and nothing else of LeanBrowse's folder: not the website's own files,
 nor the owner's (research/, docs/codebase.html, tools/layout_metrics.py), nor those of a clone, such as .git. Each
@@ -63,8 +64,11 @@ MADE_LATER = {'data/index.js'}
 DOCS = 'docs.html'                                     # the documents as one page, beside index.html
 # what makes the package without going in: it too must be as committed, or docs.html is made by unrecorded code
 MAKERS = ['tools/release.py', 'tools/docs_html.py', 'docs-page.html']
-# what the public repository holds beside the download's files and MAKERS (see sources())
-REPOSITORY_ONLY = ['.github/workflows/checks.yml', '.gitignore']
+# what the public repository holds beside the download's files and MAKERS (see sources()): the checks' workflow,
+# .gitignore, and the website's files, which make the website and never go into a download
+REPOSITORY_ONLY = ['.github/workflows/checks.yml', '.gitignore',
+                   'site.html', 'css/site.css', 'tools/demo_website.py', 'tools/checks/demo_site.py',
+                   '.github/workflows/website.yml']
 # a text of the page's that still leads to a document's Markdown, as 'docs/user-guide.md': point_to_docs missed it
 TO_MARKDOWN = re.compile(r'''["'](?:\./)?docs/[\w.-]+\.md''')
 CSS_ADDRESS = re.compile(r'''url\(\s*["']?([^"')]+)''')
@@ -167,7 +171,8 @@ def copy_files(names, folder):
 def sources(out, as_is=False):
     """Put into the folder `out`, new or empty, the files of LeanBrowse's public repository, as they are here: those of
     the download, with their links to the Markdown and without docs.html; the files that make the download; and
-    REPOSITORY_ONLY. Only the download is made from them. Returns their paths. `as_is`: as for package()."""
+    REPOSITORY_ONLY, the website's files among them. The download and the website are made from them. Returns their
+    paths. `as_is`: as for package()."""
     outside_leanbrowse(out)
     if os.path.exists(out) and os.listdir(out):
         raise Refused('%s is not empty: give a new or empty folder' % out)

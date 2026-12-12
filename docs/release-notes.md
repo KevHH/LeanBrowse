@@ -4,7 +4,7 @@ What each version of LeanBrowse can do, newest first. Each version, once release
 
 ## v0.1.0
 
-*Release date: 11 December 2026.*
+*Release date: 12 December 2026.*
 
 The first version. LeanBrowse shows a Lean 4 project that uses [LeanArchitect](https://github.com/hanwenzhu/LeanArchitect) as a foldable dependency map. It shows the chapters first, and the results inside a chapter when you open it. It is a web page that reads the project's files in your browser, with no Lean, no server and no installation.
 

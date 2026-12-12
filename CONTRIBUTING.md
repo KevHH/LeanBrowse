@@ -43,7 +43,7 @@ GitHub runs the checks on Linux, on every pull request and every push to `main`,
 
 ## The demo site
 
-This part is about LeanBrowse's own repository, where the demo site is made. Its files are not in the public repository or in a release's download.
+This part is about the demo site, which is made from this repository. Its files are not in a release's download.
 
 The workflow `.github/workflows/website.yml` builds the demo site on the first day of each month or on demand: LeanBrowse with the seven public projects, each with its licence and authors, each at the commit pinned in `DEMO` in `tools/demo_website.py`. Moving a pin forward is a change to review, because compiling a project runs its code.
 
@@ -55,7 +55,7 @@ The published site is a website with LeanBrowse in `demo/`. Its front page is `s
 
 The front page reads the title, version, abstract, authors, licence and GitHub address from `CITATION.cff`, and `docs.html` its title, version and GitHub address.
 
-`tools/demo_website.py` and the website's other files (`site.html`, `css/site.css`, `.github/workflows/website.yml` and `tools/checks/demo_site.py`) are in LeanBrowse's own repository only. Where they are missing, `check.py` skips their checks. In LeanBrowse's own repository, to look at the website without compiling anything:
+`tools/demo_website.py` makes the site, with the website's other files (`site.html`, `css/site.css`, `.github/workflows/website.yml` and `tools/checks/demo_site.py`). Where they are missing, as in a download, `check.py` skips their checks. To look at the website without compiling anything:
 
 ```bash
 python3 tools/demo_website.py assemble /tmp/site --from ..   # the seven projects cloned beside LeanBrowse
@@ -68,7 +68,7 @@ python3 -m http.server -d /tmp/site --bind 127.0.0.1 8000    # then open http://
 
 To package a release: `python3 tools/release.py OUT`. It makes `OUT/LeanBrowse-v<version>/` and its zip, with the version from `CITATION.cff`. They hold the files it lists, as last committed, and `docs.html`, made by `tools/docs_html.py`, with the page's links to the documents pointed at it. It checks the package before it zips it, and refuses files that are not committed. `docs.html` is never committed. `tools/checks/download.py` checks the package in each browser.
 
-`python3 tools/release.py --sources OUT` puts into OUT, new or empty, the files of the public repository instead: those of the download as they are here, with their links to the Markdown and no `docs.html`, the files that make the download, `.github/workflows/checks.yml` and `.gitignore`. Only for the download and the demo site are the documents made into HTML.
+`python3 tools/release.py --sources OUT` puts into OUT, new or empty, the files of the public repository instead: those of the download as they are here, with their links to the Markdown and no `docs.html`, the files that make the download, the website's files, `.github/workflows/checks.yml` and `.gitignore`. Only for the download and the demo site are the documents made into HTML.
 
 ## The code in one page
 
@@ -95,7 +95,7 @@ flowchart TD
 | `tools/cache.py` | Cached copies. |
 | `tools/website.py` | A site of your own projects: the page with their cached copies. |
 | `tools/docs_html.py`, `docs-page.html`, `css/docs.css`, `js/docs.js` | `docs.html`: the documents as one page, for a release's download and for the website. The first two make it and are not in the download; the stylesheet and the script go with it. |
-| `tools/demo_website.py`, `site.html`, `css/site.css` | LeanBrowse's own demo site (only in LeanBrowse's own repository). |
+| `tools/demo_website.py`, `site.html`, `css/site.css` | LeanBrowse's own demo site. It is not in the download. |
 | `tools/release.py` | Packages a release: the download and its zip, or the files of the public repository. It is not in the download. |
 | `tools/check.py`, `tools/checks/` | The checks, by subject. |
 | `tools/tests.html`, `tools/tests/` | The unit tests, by subject. |

@@ -36,7 +36,7 @@ To compile a project that uses Mathlib you need a toolchain, gigabytes of librar
 
 Each is built at a pinned commit, in a job of its own that has only a read-only token and hands over only the files of Lean's build and the compiled blueprint. A separate clean job fetches every project again, checks what was handed over, and puts the site together: nothing from a project runs in the job that publishes.
 
-In a trial run in a Linux container on 7 December 2026, the whole site took 6 to 7 minutes, both compilations included; a run on GitHub's machines has not been timed. What makes the demo site is in LeanBrowse's own repository only: not in the public repository, nor in the downloads.
+In a trial run in a Linux container on 7 December 2026, the whole site took 6 to 7 minutes, both compilations included; a run on GitHub's machines has not been timed. What makes the demo site is in the repository, not in the downloads.
 
 **Alternatives.** Compiling every demo project. With Mathlib, each compiled project holds some 8 to 10 GB in its `.lake` folder (cliquefree and formal-mathfin, measured on 9 December 2026), and compiling runs each project's code. It would add library names, and with `lake build :blueprint` Lean's own arrows.
 
