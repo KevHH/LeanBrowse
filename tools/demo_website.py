@@ -49,6 +49,7 @@ handed_over), the website around the demo (add_website), the command.
 """
 import argparse
 import html
+import io
 import json
 import os
 import pathlib
@@ -230,17 +231,26 @@ def lake_root(folder):
 
 
 def remove_builds(folder):
-    """Remove every .lake from the clone in `folder`: a repository can commit files there that pass for Lean's
-    build, and a copy must hold only what Lean built for it, here. A .lake that is a symbolic link is removed as a
-    link; os.walk enters no link, and rmtree follows none, so nothing outside the clone is removed."""
+    """Remove every .lake from the clone in `folder`, and every folder that macOS takes for one, such as .LAKE: a
+    repository can commit files there that pass for Lean's build, and a copy must hold only what Lean built for it,
+    here. A .lake that is a symbolic link is removed as a link; os.walk enters no link, and rmtree follows none, so
+    nothing outside the clone is removed."""
     for parent, folders, _ in os.walk(folder):
-        if '.lake' in folders:
-            lake = os.path.join(parent, '.lake')
-            if os.path.islink(lake):
-                os.unlink(lake)
-            else:
-                shutil.rmtree(lake)
-        folders[:] = [name for name in folders if name not in ('.git', '.lake')]
+        for name in folders:
+            if same_name(name) == '.lake':
+                lake = os.path.join(parent, name)
+                if os.path.islink(lake):
+                    os.unlink(lake)
+                else:
+                    shutil.rmtree(lake)
+        folders[:] = [name for name in folders if name != '.git' and same_name(name) != '.lake']
+
+
+def same_name(name):
+    """`name` as a file system that ignores case and Unicode normalisation, as macOS's does, compares it: there, two
+    names with the same key name one file. This Python's Unicode tables decide, so handed_over() refuses a name with
+    a character that they do not know."""
+    return unicodedata.normalize('NFD', unicodedata.normalize('NFD', name).casefold())
 
 
 def add_clone(project, source, out, tmp, compiled=None):
@@ -425,7 +435,8 @@ def handed_over(archive, root):
         raise refused('its %s is larger than its files can make it within the limits: %s'
                       % (BUILD_ARCHIVE, website.megabytes(size)))
     try:
-        with tarfile.open(archive, 'r:') as tar:      # 'r:', never compressed: no decompressor starts
+        # 'r:', never compressed: no decompressor starts
+        with WithinFile(archive) as raw, tarfile.open(fileobj=raw, mode='r:') as tar:
             members, total, largest = [], 0, 0
             for member in tar:                        # header by header, so that a limit stops it early
                 name, shown = member.name, shortened(member.name)
@@ -436,6 +447,11 @@ def handed_over(archive, root):
                                for part in name.split('/'))):
                     raise refused('%s is longer than file systems take (%d bytes, %d in one part), or deeper than '
                                   '%d folders' % (shown, MAX_NAME_BYTES, MAX_PART_BYTES, cache.DEPTH_LIMIT))
+                # Cs: a byte that is not UTF-8, which tarfile gives as a surrogate; Cn: a character unknown here
+                if not name.isascii() and any(unicodedata.category(c) in ('Cs', 'Cn') for c in name):
+                    raise refused('%s is not UTF-8, or holds a character that this Python, with Unicode %s, does not '
+                                  'know: it cannot tell which names macOS takes for it'
+                                  % (shown, unicodedata.unidata_version))
                 if name.startswith('/'):
                     raise refused('%s is an absolute path' % shown)
                 if '\0' in name or '\\' in name or (os.name == 'nt' and ':' in name):   # C:x would leave the folder
@@ -453,7 +469,10 @@ def handed_over(archive, root):
                 too_large = over_limits(len(members), total, largest)
                 if too_large:
                     raise refused('at %s, %s' % (shown, too_large))
-            # tar.offset is where tarfile found no further header: only the end of the archive, zeros, may follow
+            # tar.offset is where tarfile found no further header: only the end of the archive, zeros, may follow.
+            # Past the end of the file, a header gave a size that tarfile followed there, and then stopped quietly.
+            if tar.offset > raw.size:
+                raise refused('a header gives a size that leads past the end of its %s' % BUILD_ARCHIVE)
             tar.fileobj.seek(tar.offset)
             for block in iter(lambda: tar.fileobj.read(tarfile.RECORDSIZE), b''):
                 if block.strip(b'\0'):
@@ -462,8 +481,7 @@ def handed_over(archive, root):
             # The same name twice, or a file that is a folder too, refused as a file system that ignores case and
             # Unicode normalisation, as macOS's does, would mix them up. With '/' as the least character, a name
             # sorts just before the names in its folder.
-            keys = sorted((unicodedata.normalize('NFD', unicodedata.normalize('NFD', member.name).casefold())
-                           .replace('/', '\0'), member.name) for member in members)
+            keys = sorted((same_name(member.name).replace('/', '\0'), member.name) for member in members)
             for (key, _), (next_key, name) in zip(keys, keys[1:]):
                 if next_key == key or next_key.startswith(key + '\0'):
                     raise refused('%s is in it twice, as a file or as a folder, where case and Unicode '
@@ -476,10 +494,24 @@ def handed_over(archive, root):
                     raise refused('%s holds another size than its header gives' % shortened(member.name))
                 files.append((member.name, data))
             return files
-    # tarfile raises more than TarError on a broken archive: ValueError, IndexError, RecursionError or OSError
-    except (tarfile.TarError, ValueError, IndexError, RecursionError, OSError) as e:
+    # tarfile raises more than TarError on a broken archive: ValueError, IndexError, RecursionError, OSError,
+    # OverflowError, or MemoryError
+    except (tarfile.TarError, ValueError, IndexError, RecursionError, OSError, OverflowError, MemoryError) as e:
         raise refused('its %s is not a whole tar archive: %s'
                       % (BUILD_ARCHIVE, shortened('%s: %s' % (type(e).__name__, e))))
+
+
+class WithinFile(io.FileIO):
+    """The file at `path`, opened to read, which never asks for more bytes than it holds: tarfile asks for as many as
+    a header gives, which can be 2**62."""
+    def __init__(self, path):
+        super().__init__(path, 'rb')
+        self.size = os.fstat(self.fileno()).st_size
+
+    def read(self, size=-1):
+        if size is not None and size > 0:
+            size = min(size, max(0, self.size - self.tell()))
+        return super().read(size)
 
 
 def shortened(text):
@@ -523,12 +555,14 @@ def add_build(folder, compiled):
         if parent != build and not parent.startswith(build + os.sep):
             raise NotCompiled('what its compile job handed over was refused: %s would be written outside the '
                               'clone’s .lake/build, through a link' % shortened(path))
+    # a new file each time, never through a link at the file itself, nor over a file already there
+    new_file = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     try:
         for path, data in files:
             # written after the clone was checked out, so newer than its .lean files: the page then takes the build
             target = os.path.join(folder, *path.split('/'))
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, 'wb') as f:
+            with os.fdopen(os.open(target, new_file, 0o644), 'wb') as f:
                 f.write(data)
     except OSError as e:
         remove_builds(folder)

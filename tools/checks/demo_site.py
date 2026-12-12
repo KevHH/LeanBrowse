@@ -312,6 +312,7 @@ def demo_checks(browser, tmp):
 
     build_refused(tmp, sources, compiled, lines['Compiled'])
     archive_refusals(tmp)
+    every_lake_removed(tmp)
     empty_build(tmp)
     output_kept_short()
     git_problems_leave_out()
@@ -362,7 +363,7 @@ def archive_refusals(tmp):
         'an absolute path': (fine + [member(escaped, b'out')], 'is an absolute path', None),
         'a NUL in a name': (fine + [member(lib + 'B.ilean', b'{}', pax_headers={'path': lib + 'B\0.ilean'})],
                             'a NUL', None),
-        'a backslash': (fine + [member(lib + '..\\..\\B.ilean', b'{}')], 'a backslash', None),
+        'a Windows separator in a name': (fine + [member(lib + '..\\..\\B.ilean', b'{}')], 'a backslash', None),
         'a name twice': (fine + [member(lib + 'A.ilean', b'{}')], 'twice', None),
         'a file that is a folder too': (fine + [member(module + 'bp:a.tex/b.tex', b'b')], 'twice', None),
         'its source': (fine + [member('lean/A.lean', b'theorem a : True := trivial')], not_build, None),
@@ -412,19 +413,44 @@ def archive_refusals(tmp):
                                       put=b'\xff' + (256 ** 11 - 1024).to_bytes(11, 'big'))
                            + b'Z' * 512 + tar_bytes(fine), (not_tar, 'more than its headers give'), None),
         'an empty archive': (b'\0' * tarfile.RECORDSIZE, 'no file of Lean’s build', None),
-        # links in the clone, which assemble must not write through: a .lake that leads out of it, and on a file
-        # system that ignores case, as macOS's, a .LAKE, which remove_builds() leaves, as the clone could commit it
-        'a link .lake in the clone': (fine, 'outside the clone’s .lake/build', None, '.lake'),
+        # headers that give 2**62 bytes, which tarfile would try to read at once, and 2**63 and more
+        'a pax header that gives 2**62 bytes': (
+            gnu_header('././@PaxHeader', tarfile.XHDTYPE, at=124, put=b'\x80' + (2 ** 62).to_bytes(11, 'big'))
+            + tar_bytes(fine), (not_tar, 'more than its headers give'), None),
+        'a long name that gives over 2**63 bytes': (
+            gnu_header('././@LongLink', tarfile.GNUTYPE_LONGNAME, at=124,
+                       put=b'\x80' + (2 ** 63 + 512).to_bytes(11, 'big')) + tar_bytes(fine),
+            (not_tar, 'more than its headers give'), None),
+        # a member after a good one, whose pax header gives the size -1 and its own header 2**62: tarfile 3.12
+        # follows it past the end of the archive and stops there quietly, before the junk and the member after it
+        'a header that leads past the end': (
+            b''.join(info.tobuf(tarfile.PAX_FORMAT, 'utf-8', 'surrogateescape') + data.ljust(512, b'\0')
+                     for info, data in [fine[0], member('././@PaxHeader', b'11 size=-1\n', kind=tarfile.XHDTYPE)])
+            + gnu_header(lib + 'B.ilean', tarfile.REGTYPE, at=124, put=b'\x80' + (2 ** 62).to_bytes(11, 'big'))
+            + b'JUNK' * 5000 + tar_bytes([member(lib + 'C.ilean', b'{}')]),
+            ('past the end', 'a size below 0', 'more than its headers give', not_tar), None),
+        # a character newer than this Python's Unicode, which macOS may take for another, and a byte that is not
+        # UTF-8, which tarfile gives as a surrogate, and Linux would write as it is
+        'a character this Python does not know': (fine + [member(lib + '\u0378.ilean', b'{}')],
+                                                  'this Python, with Unicode', None),
+        'a raw byte 0xFF in a name': (fine + [member(lib + '\udcff.ilean', b'{}')], 'is not UTF-8', None),
+        # links in the clone, which assemble must not write through, each to a folder outside it that holds a file
+        # victim: a .lake; on a file system that ignores case, as macOS's, a .LAKE, which the clone could commit; and
+        # a link where a file goes, to that file or to none
+        'a link .lake in the clone': (fine, 'outside the clone’s .lake/build', None, {'lean/.lake': None}),
         'a link .LAKE, which macOS takes for .lake': (fine, 'outside the clone’s .lake/build' if blind else None,
-                                                      None, '.LAKE'),
+                                                      None, {'lean/.LAKE': None}),
+        'a link where a file goes': (fine, 'could not be written', None, {lib + 'A.ilean': 'victim'}),
+        'a link where a file goes, to no file': (fine, 'could not be written', None, {lib + 'A.ilean': 'created'}),
     }
     wrong = []
-    for case, (members, reason, limit, *link) in [('fine', (fine, None, None))] + list(cases.items()):
+    for case, (members, reason, limit, *links) in [('fine', (fine, None, None))] + list(cases.items()):
         clone, handed = os.path.join(folder, case, 'clone'), os.path.join(folder, case, 'handed')
         write_tree(clone, {'lean/lakefile.toml': 'name = "a"\n'})
-        if link:
-            os.makedirs(os.path.join(outside, case))
-            os.symlink(os.path.join(outside, case), os.path.join(clone, 'lean', link[0]))
+        for at, target in (links[0] if links else {}).items():
+            write_tree(os.path.join(outside, case), {'victim': 'victim'})
+            os.makedirs(os.path.dirname(os.path.join(clone, at)), exist_ok=True)
+            os.symlink(os.path.join(outside, case, *[target] if target else []), os.path.join(clone, at))
         os.makedirs(handed)
         write_tar(os.path.join(handed, BUILD_TAR), members)
         lowered, value = limit or ('MAX_BUILD_FILES', demo_website.MAX_BUILD_FILES)
@@ -444,14 +470,35 @@ def archive_refusals(tmp):
         if ((said is None) != (reason is None) or (reason and not any(one in said for one in reasons))
                 or (said and len(said) > 600) or written != expected):
             wrong.append('%s: %s' % (case, 'taken' if said is None else said[:300]))
-    left = [os.path.join(parent, name) for parent, _, names in os.walk(outside) for name in names]
+    left = [os.path.join(parent, name) for parent, _, names in os.walk(outside) for name in names
+            if name != 'victim' or read_text(parent, name) != 'victim']
     check(not wrong and not os.path.exists(escaped) and not left,
           'assemble takes a build.tar whose files, named with colons or not, are plain files of Lean’s build that a '
           'copy reads, within the limits, and refuses any other whole, with the reason in a short message, before '
           'writing any of it, or writing through a link: %d cases, such as a link, a path with .., an absolute path, '
           'a device, too many files, a header over the limit, one that gives too small a size, a name of 11 kB, two '
-          'names in different cases, a chain of 2000 pax headers and an empty archive'
+          'names in different cases, a chain of 2000 pax headers, an empty archive, a header that gives 2**62 bytes '
+          'and a link where a file goes'
           % len(cases) + (': %s' % '; '.join(wrong) if wrong else ''))
+
+
+def every_lake_removed(tmp):
+    """remove_builds() removes every .lake of a clone, and every folder that macOS takes for one, such as .LAKE or
+    .laKe with a Kelvin sign, which a repository could commit and the page would then read as Lean's build there; a
+    link as a link, so nothing it leads to."""
+    clone, outside = os.path.join(tmp, 'lakes', 'clone'), os.path.join(tmp, 'lakes', 'outside')
+    write_tree(clone, {'lakefile.toml': '', 'lean/.lake/build/lib/lean/A.trace': 'committed',
+                       '.LAKE/build/lib/lean/A.ilean': 'committed', 'keep/.lakes/a.txt': 'kept'})
+    write_tree(outside, {'victim': 'victim'})
+    os.symlink(outside, os.path.join(clone, 'keep', '.la\u212ae'))
+    demo_website.remove_builds(clone)
+    left = sorted(os.path.relpath(os.path.join(parent, name), clone).replace(os.sep, '/')
+                  for parent, folders, names in os.walk(clone) for name in folders + names)
+    check(left == ['keep', 'keep/.lakes', 'keep/.lakes/a.txt', 'lakefile.toml', 'lean']
+          and read_text(outside, 'victim') == 'victim',
+          'remove_builds() removes every .lake of a clone, and every folder that macOS takes for one, such as .LAKE '
+          'and .la\u212ae with a Kelvin sign; a link as a link, so nothing it leads to' + ('' if left == [
+              'keep', 'keep/.lakes', 'keep/.lakes/a.txt', 'lakefile.toml', 'lean'] else ': %s left' % ascii(left)))
 
 
 def empty_build(tmp):
@@ -776,8 +823,8 @@ def search_keeps_its_state(page, site):
 
 def demo_site_in_browser(browser, host, about, keys, colon_files):
     """The demo site served from a subfolder, as on GitHub Pages: the project it opens without an address, its
-    menu, the warning on copies read from text, Lean's own links in the copy whose build compile handed over with `colon_files` files named with colons, and the
-    website around it."""
+    menu, the warning on copies read from text, Lean's own links in the copy whose build compile handed over with
+    `colon_files` files named with colons, and the website around it."""
     with web_server(host) as address:
         site = address + 'some/LeanBrowse/'
         page = new_page(browser)
@@ -817,8 +864,8 @@ def demo_site_in_browser(browser, host, about, keys, colon_files):
                if labels[user] == 'bp:lem-uses-instance' and labels[used_one] == 'bp:inst-zero']
     check(colon_files >= 17 and used == 'used' and by_lean and all(by_lean),
           'the copy of a project whose build compile handed over in %s, with %d files named with colons, uses its '
-          'compiled blueprint (%s): Lean’s own link from bp:lem-uses-instance to the instance bp:inst-zero, which the '
-          'text does not show, is drawn' % (BUILD_TAR, colon_files, used))
+          'compiled blueprint (%s): Lean’s own link from bp:lem-uses-instance to the instance bp:inst-zero, which '
+          'the text does not show, is drawn' % (BUILD_TAR, colon_files, used))
     outside = [request for request in requests if not request.startswith(site)]
     check(about in menu and not outside,
           'the site works from a subfolder of a web server: the menu names the licence, authors, repository and '
