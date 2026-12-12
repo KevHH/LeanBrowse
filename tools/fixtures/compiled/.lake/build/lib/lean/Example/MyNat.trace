@@ -1,0 +1,33 @@
+{"synthetic": false,
+ "schemaVersion": "2025-09-10",
+ "outputs":
+ {"o": ["0133dec2f2ad9d91.olean"],
+  "m": false,
+  "i": "96be52597bdae7e3.ilean",
+  "c": "7e30dcc85160717c.c"},
+ "log":
+ [{"message":
+   ".> LEAN_PATH=/path/to/compiled/.lake/packages/LeanArchitect/.lake/build/lib/lean:/path/to/compiled/.lake/build/lib/lean /path/to/.elan/toolchains/leanprover--lean4---v4.31.0/bin/lean /path/to/compiled/Example/MyNat.lean -o /path/to/compiled/.lake/build/lib/lean/Example/MyNat.olean -i /path/to/compiled/.lake/build/lib/lean/Example/MyNat.ilean -c /path/to/compiled/.lake/build/ir/Example/MyNat.c --setup /path/to/compiled/.lake/build/ir/Example/MyNat.setup.json --json",
+   "level": "trace"}],
+ "inputs":
+ [["Example.MyNat:deps",
+   [["deps",
+     [["Example/Example:extraDep", [["@Example:extraDep", "00000000000006bb"]]],
+      ["imports",
+       [["Architect transitive imports", "8258c6122145238c"],
+        ["Architect:importArts", "4b7f027d2e6da7a1"]]]]],
+    ["libs",
+     [["import dynlibs", "00000000000006bb"],
+      ["package external libraries", "00000000000006bb"],
+      ["module dynlibs", "00000000000006bb"],
+      ["module plugins", "00000000000006bb"]]]]],
+  ["Lean 4.31.0, commit 68218e876d2a38b1985b8590fff244a83c321783",
+   "fc45ac412f28501c"],
+  ["/path/to/compiled/Example/MyNat.lean",
+   "3369f1e08db769cd"],
+  ["options", "00000000000006bb"],
+  ["isModule: false", "12ccd43ce6fa54d5"],
+  ["Module.name: Example.MyNat", "709faf9caf7633ae"],
+  ["Package.id?: (some Example)", "ec70f2a1f7991cac"],
+  ["Module.leanArgs: #[]", "00000000000006bb"]],
+ "depHash": "bc4247a859c803c7"}

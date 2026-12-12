@@ -1,0 +1,5 @@
+{
+  "paths": { "content": "notes/outline.tex", "supporting": "notes/supporting.json" },
+  "skipFolders": [".lake", ".git", "Drafts"],
+  "view": { "start": "read", "detail": "supporting", "colorBy": "kind", "palette": "distinct" }
+}

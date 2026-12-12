@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use LeanBrowse in your work, please cite it as below."
+type: software
+title: LeanBrowse
+version: 0.1.0
+date-released: 2026-12-11
+abstract: "A browser page for finding your way around a Lean 4 project that uses LeanArchitect: its definitions, lemmas and theorems, what each one says, and what depends on what. It groups a blueprint's dependency graph by chapter and opens the parts you choose."
+authors:
+  - given-names: Kevin Han
+    family-names: Huang
+license: Apache-2.0
+repository-code: "https://github.com/KevHH/LeanBrowse"
+url: "https://kevhh.github.io/LeanBrowse/"
+keywords:
+  - Lean 4
+  - LeanArchitect
+  - blueprint
+  - dependency graph
+  - formalised mathematics

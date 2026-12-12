@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LeanBrowse tests</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color-scheme: light dark; }
+  #summary { font-weight: 600; } ul { list-style: none; padding: 0; } li { padding: .15rem 0; }
+  .good { color: light-dark(#17692e, #6fd08a); } .bad { color: light-dark(#b3261e, #ff8a80); } .skip { opacity: .65; }
+</style>
+</head>
+<body>
+<h1>LeanBrowse tests</h1>
+<p>These test the page's own reader, graph rules, layout, settings files, text, editor and security, in this browser. <code>python tools/check.py</code> runs them without opening a window, and hands over the real folders that a few of them need; opened by hand, those are skipped.</p>
+<p id="summary">Running…</p>
+<ul id="results"></ul>
+<script src="../vendor/katex/katex.min.js"></script>
+<script src="../leanbrowse.config.js"></script>
+<script src="../js/config.js"></script>
+<script src="../js/graph.js"></script>
+<script src="../js/parser/lean-text.js"></script>
+<script src="../js/parser/annotations.js"></script>
+<script src="../js/parser/lean-file.js"></script>
+<script src="../js/parser/build.js"></script>
+<script src="../js/parser/compiled.js"></script>
+<script src="../js/parser/latex.js"></script>
+<script src="../js/parser/mentions.js"></script>
+<script src="../js/parser/results.js"></script>
+<script src="../js/parser/links.js"></script>
+<script src="../js/parser/outline.js"></script>
+<script src="../js/parser.js"></script>
+<script src="../js/glossary.js"></script>
+<script src="../js/text.js"></script>
+<script src="../js/edit.js"></script>
+<script src="../js/layout/pack.js"></script>
+<script src="../js/layout/cycles.js"></script>
+<script src="../js/layout/layers.js"></script>
+<script src="../js/layout/order.js"></script>
+<script src="../js/layout/place.js"></script>
+<script src="../js/layout/route.js"></script>
+<script src="../js/layout.js"></script>
+<script src="layout-measure.js"></script>
+<script src="tests.js"></script>
+<script src="tests/declarations.js"></script>
+<script src="tests/links.js"></script>
+<script src="tests/unfinished.js"></script>
+<script src="tests/compiled.js"></script>
+<script src="tests/outline.js"></script>
+<script src="tests/library-names.js"></script>
+<script src="tests/hints.js"></script>
+<script src="tests/text.js"></script>
+<script src="tests/editor.js"></script>
+<script src="tests/graph.js"></script>
+<script src="tests/layout.js"></script>
+<script src="tests/settings.js"></script>
+<script src="tests/security.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{"synthetic": false,
+ "schemaVersion": "2025-09-10",
+ "outputs": null,
+ "log":
+ [{"message":
+   ".> ELAN=elan ELAN_HOME=/path/to/.elan ELAN_TOOLCHAIN=leanprover/lean4:v4.31.0 LAKE=/path/to/.elan/toolchains/leanprover--lean4---v4.31.0/bin/lake LAKE_HOME=/path/to/.elan/toolchains/leanprover--lean4---v4.31.0 LEAN_PATH=/path/to/compiled/.lake/packages/LeanArchitect/.lake/build/lib/lean:/path/to/compiled/.lake/build/lib/lean /path/to/compiled/.lake/packages/LeanArchitect/.lake/build/bin/extract_blueprint single --build /path/to/compiled/.lake/build --options {} Example",
+   "level": "trace"}],
+ "inputs":
+ [["/path/to/compiled/.lake/packages/LeanArchitect/.lake/build/bin/extract_blueprint",
+   "d305a5ff31d4569d"],
+  ["Example", "b5c521ef39d2ec82"]],
+ "depHash": "554d6ad1b586a3a5"}

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Project files can come from anyone. Should any of their text ever reach the page as markup, this keeps
+     it from running: scripts only from LeanBrowse's own files, no inline handlers, no javascript: links.
+     Inline styles are allowed, <style> elements as well as style attributes: colours and KaTeX's maths use the
+     attributes. https: is for the opt-in online index. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LeanBrowse</title>
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header id="top">
+  <button class="icon pi" data-panel="side" title="Show or hide the contents panel ([)" aria-label="Contents panel"></button>
+  <!-- The logo leads to the LeanBrowse website, the url of CITATION.cff (tools/checks/page.py checks that they
+       agree). It opens a new tab and sends no referrer: this page may hold an opened folder, and through
+       tools/serve.py its address holds a token. -->
+  <div class="brand"><a class="logo-link" href="https://kevhh.github.io/LeanBrowse/" target="_blank"
+    rel="noopener noreferrer" aria-label="LeanBrowse website" title="LeanBrowse website"><span class="logo"
+    aria-hidden="true">⌕</span></a>LeanBrowse</div>
+  <div id="project">
+    <button aria-haspopup="true" title="Switch project, or open a folder"><span id="project-name">No project</span><span class="chev">▾</span></button>
+    <div id="project-menu" hidden></div>
+  </div>
+  <nav id="views" role="tablist" aria-label="Views">
+    <button role="tab" data-view="map" title="Chapters and results as boxes you can open (1)">Map</button>
+    <button role="tab" data-view="focus" title="One result with what it needs and what uses it (2)">Focus</button>
+    <button role="tab" data-view="read" title="The blueprint as a document (3)">Read</button>
+  </nav>
+  <button id="search-btn" title="Search (/ or Ctrl+K)"><span>Search results…</span><kbd>/</kbd></button>
+  <div class="spacer"></div>
+  <div class="seg wide" data-levels role="group" aria-label="How much detail to show" title="How much detail to show"></div>
+  <button class="toggle wide" data-act="reduce"
+    title="Hide the links that a chain of other links already gives: if A needs B and B needs C, the link from C to A is hidden. A chosen result still shows all its links">Simplify links</button>
+  <div class="spin" aria-hidden="true"></div>
+  <button class="icon" id="help" title="Start panel: about this project, and a legend" aria-label="Start panel"><svg
+    viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+    stroke-linejoin="round">
+    <path d="M2 7.5 8 2.5l6 5"/><path d="M3.5 6.5v7h9v-7"/><path d="M6.5 13.5v-4h3v4"/>
+  </svg></button>
+  <button class="icon" id="settings-btn" title="Settings: colours, theme, panels" aria-label="Settings"><svg
+    viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+    <path d="M2 4h6m4 0h2M2 8h2m4 0h6M2 12h7m4 0h1"/>
+    <circle cx="10" cy="4" r="1.7"/><circle cx="6" cy="8" r="1.7"/><circle cx="11" cy="12" r="1.7"/>
+  </svg></button>
+  <button class="icon pi r" data-panel="detail" title="Show or hide the details panel (])" aria-label="Details panel"></button>
+</header>
+
+<aside id="side"><h3 class="side-head">Contents</h3><div id="outline"></div></aside>
+
+<main id="stage">
+  <section id="view-map">
+    <div id="map" class="canvas"></div>
+    <div class="tools tl" data-for="map">
+      <span class="lab">Open to</span>
+      <div class="seg">
+        <button data-depth="1">Chapters</button>
+        <button data-depth="2">Sections</button>
+        <button data-depth="3">Subsections</button>
+        <button data-depth="all">Everything</button>
+      </div>
+      <button id="flow"
+        title="Direction the arrows run. Auto stacks chapters and sections downwards and runs results left to right.">Flow: auto</button>
+      <span id="map-straight" hidden></span>
+      <details class="from-text" hidden>
+        <summary>⚠ Arrows from the source text, not from the compiled blueprint</summary>
+        <div class="lake-read">
+          <p>This project has no up-to-date blueprint compiled by LeanArchitect, so its arrows, or some of them, are
+            inferred from the text of its Lean files, and from Lean’s build if one was found.</p>
+          <p>Uses that Lean fills in silently, such as instances, can be missing, and so can uses through a library; a
+            few arrows can be wrong.</p>
+          <p>The start panel (the house button at the top right) says how to draw Lean’s own graph.</p>
+        </div>
+        <div class="lake-left-out" hidden>
+          <p>Safari does not hand over the <code>.lake</code> folder, where Lake keeps the build, so the arrows are
+            read from the text even if the project is built.</p>
+          <p>Uses that Lean fills in silently, such as instances, can be missing, and so can uses through a library; a
+            few arrows can be wrong.</p>
+          <p>To use the build, open the project with <code>tools/serve.py</code>, or in Chrome, Edge or Firefox.</p>
+        </div>
+      </details>
+    </div>
+    <div class="tools br" data-for="map">
+      <button data-zoom="0.8" title="Zoom out">−</button>
+      <button data-zoom="fit" title="Fit everything">Fit</button>
+      <button data-zoom="1.25" title="Zoom in">+</button>
+    </div>
+    <div class="keyhint" data-for="map">Click a box to open it · click a result to read it ·
+      double-click for its neighbourhood · scroll to zoom · drag to move</div>
+  </section>
+  <section id="view-focus" hidden>
+    <div id="focus" class="canvas"></div>
+    <div class="tools tl" data-for="focus">
+      <div id="focus-depths">
+        <span class="lab">What it needs</span>
+        <div class="seg" id="needs-depth"></div>
+        <span class="lab">What uses it</span>
+        <div class="seg" id="used-depth"></div>
+        <span class="lab dim">steps away</span>
+      </div>
+      <div id="focus-msg" hidden></div>
+      <details class="from-text" hidden>
+        <summary>⚠ Arrows from the source text, not from the compiled blueprint</summary>
+        <div class="lake-read">
+          <p>This project has no up-to-date blueprint compiled by LeanArchitect, so its arrows, or some of them, are
+            inferred from the text of its Lean files, and from Lean’s build if one was found.</p>
+          <p>Uses that Lean fills in silently, such as instances, can be missing, and so can uses through a library; a
+            few arrows can be wrong.</p>
+          <p>The start panel (the house button at the top right) says how to draw Lean’s own graph.</p>
+        </div>
+        <div class="lake-left-out" hidden>
+          <p>Safari does not hand over the <code>.lake</code> folder, where Lake keeps the build, so the arrows are
+            read from the text even if the project is built.</p>
+          <p>Uses that Lean fills in silently, such as instances, can be missing, and so can uses through a library; a
+            few arrows can be wrong.</p>
+          <p>To use the build, open the project with <code>tools/serve.py</code>, or in Chrome, Edge or Firefox.</p>
+        </div>
+      </details>
+    </div>
+    <div class="tools br" data-for="focus">
+      <button data-zoom="0.8">−</button>
+      <button data-zoom="fit">Fit</button>
+      <button data-zoom="1.25">+</button>
+    </div>
+    <div id="focus-empty" class="empty">
+      <h2>Pick a result to see its neighbourhood</h2>
+      <p>Focus shows one result in the middle, what it needs on the left and what uses it on the right.
+        Search with <kbd>/</kbd>, or click a result on the map.</p>
+    </div>
+  </section>
+  <section id="view-read" hidden><div id="read-body"></div></section>
+  <div id="empty" class="empty" hidden>
+    <h2>Open a Lean project</h2>
+    <p>Choose the folder of a project that uses <a href="https://github.com/hanwenzhu/LeanArchitect" target="_blank"
+      rel="noopener noreferrer">LeanArchitect</a>. LeanBrowse reads its <code>.lean</code> files and,
+      if present, <code>blueprint/src/content.tex</code>.</p>
+    <button id="empty-open">Open a folder…</button>
+    <!-- the same note as under “Open a folder…” in the project's menu: OPEN_NOTE in js/app.js -->
+    <p class="open-note">Nothing is uploaded · a built project may take ~30&nbsp;s ·
+      <a class="faster" href="docs/user-guide.md#see-your-changes" target="_blank" rel="noopener">Faster: tools/serve.py</a> ·
+      <a class="faster" href="docs/user-guide.md#see-your-changes" target="_blank" rel="noopener">Keep it in the menu: tools/cache.py</a></p>
+    <p><a href="docs/getting-started.md" target="_blank" rel="noopener">Getting started</a> shows how to prepare a project.</p>
+  </div>
+</main>
+
+<aside id="detail">
+  <button class="icon sheet-x" data-panel="detail" title="Hide this panel">×</button>
+  <div id="detail-body"></div>
+</aside>
+
+<!-- Settings. A block with data-pref holds one setting; its buttons have the values in data-v: js/app/settings.js. -->
+<dialog id="settings" aria-labelledby="set-title"><div class="set">
+  <form method="dialog"><h2 id="set-title">Settings</h2><button class="icon" title="Close">×</button></form>
+  <h3>What should colour show?</h3>
+  <div class="opts" data-pref="colorBy">
+    <button data-v="chapter"><b>The chapter</b><span>Each chapter gets its own colour, so you can see at a glance where a result lives.</span></button>
+    <button data-v="section"><b>The section</b><span>Finer: each section inside a chapter gets its own colour. Chapter boxes turn grey.</span></button>
+    <button data-v="kind"><b>The kind of result</b><span>Definitions, lemmas, theorems, propositions and corollaries each get their own colour, whichever chapter they are in.</span></button>
+    <button data-v="progress"><b>Progress</b><span>Whether a result is finished in Lean, ready to prove, or assumed. These colours are fixed: the same in every palette.</span></button>
+  </div>
+  <div id="set-legend"></div>
+  <h3>Palette</h3>
+  <div class="opts" data-pref="palette"></div>
+  <h3>Theme</h3>
+  <div class="seg" data-pref="theme"><button data-v="auto">Match my device</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div>
+  <h3>Panels</h3>
+  <div class="row"><button class="toggle" data-panel="side">Contents, on the left</button><button class="toggle" data-panel="detail">Details, on the right</button></div>
+  <div class="small-only"><h3>How much to draw</h3><div class="row"><div class="seg" data-levels></div><button class="toggle" data-act="reduce">Simplify links</button></div></div>
+  <p class="none">What you choose here is saved in this browser only, and wins over the settings files (<code>leanbrowse.config.js</code>, and <code>leanbrowse.json</code> in a project). <a data-act="reset">Reset to the files’ settings</a></p>
+</div></dialog>
+
+<!-- The Lean source in a window as large as the page, which the button under a piece of code in the details panel
+     opens. js/app/details.js fills it in. -->
+<dialog id="source-box" aria-labelledby="source-title">
+  <form method="dialog" class="sb-head"><h2 id="source-title"></h2><span class="src"></span><button class="icon" title="Close" aria-label="Close">×</button></form>
+  <div class="sb-code"></div>
+</dialog>
+
+<!-- Search -->
+<div id="palette" hidden><div class="pal">
+  <input type="text" spellcheck="false" autocomplete="off">
+  <div id="palette-count"></div>
+  <ul></ul>
+  <footer><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>Enter</kbd> to open · <kbd>Esc</kbd> to close</footer>
+</div></div>
+
+<!-- Cards under the mouse, messages, and the way to choose a folder -->
+<div id="hover" class="tip" hidden></div>
+<div id="tip" class="tip small" hidden></div>
+<div id="toast" role="alert" hidden><span></span><button class="icon" title="Close">×</button></div>
+<input type="file" id="folder-input" webkitdirectory multiple hidden>
+
+<!-- The program. These are plain scripts, not modules, so that the page also opens from disk. A file needs only those
+     before it while it loads; once the page runs, some call files after them. To read the program, start with js/parser.js for how a project is read, and with js/app.js for the page. -->
+
+<!-- typesetting of maths; the cached projects; settings -->
+<script src="vendor/katex/katex.min.js"></script>
+<script src="data/index.js"></script>            <!-- your own cached projects; absent in a fresh copy, which is fine -->
+<script src="examples/cached/index.js"></script>
+<script src="leanbrowse.config.js"></script>
+<script src="js/config.js"></script>
+
+<!-- reading a project: its files become results and links (js/parser.js), and its text becomes HTML (js/text.js) -->
+<script src="js/graph.js"></script>
+<script src="js/parser/lean-text.js"></script>
+<script src="js/parser/annotations.js"></script>
+<script src="js/parser/lean-file.js"></script>
+<script src="js/parser/build.js"></script>
+<script src="js/parser/compiled.js"></script>
+<script src="js/parser/latex.js"></script>
+<script src="js/parser/mentions.js"></script>
+<script src="js/parser/results.js"></script>
+<script src="js/parser/links.js"></script>
+<script src="js/parser/outline.js"></script>
+<script src="js/parser.js"></script>            <!-- the reader: start here to see what js/parser/ does -->
+<script src="js/glossary.js"></script>
+<script src="js/text.js"></script>
+
+<!-- placing boxes and the lines between them (js/layout.js) -->
+<script src="js/layout/pack.js"></script>
+<script src="js/layout/cycles.js"></script>
+<script src="js/layout/layers.js"></script>
+<script src="js/layout/order.js"></script>
+<script src="js/layout/place.js"></script>
+<script src="js/layout/route.js"></script>
+<script src="js/layout.js"></script>
+
+<!-- the page: what it shows, and what happens on a click (js/app.js) -->
+<script src="js/edit.js"></script>               <!-- changes to a result become text in its files -->
+<script src="js/app/shared.js"></script>         <!-- the state of the page, and helpers -->
+<script src="js/app/settings.js"></script>       <!-- settings, colours, theme, side panels -->
+<script src="js/app/open.js"></script>           <!-- how a project gets into the page -->
+<script src="js/app/canvas.js"></script>         <!-- moving, zooming, and drawing links -->
+<script src="js/app/views.js"></script>          <!-- Map and Focus -->
+<script src="js/app/read.js"></script>           <!-- Read, and Contents -->
+<script src="js/app/details.js"></script>        <!-- the details panel, and cards under the mouse -->
+<script src="js/app/edit-form.js"></script>      <!-- editing in the details panel -->
+<script src="js/app.js"></script>                <!-- clicks and keys, choosing a result, search; starts the page -->
+</body>
+</html>

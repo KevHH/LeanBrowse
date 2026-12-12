@@ -1,0 +1,33 @@
+{"synthetic": false,
+ "schemaVersion": "2025-09-10",
+ "outputs":
+ {"o": ["d4ce750e6f241c18.olean"],
+  "m": false,
+  "i": "fc647f998a19b415.ilean",
+  "c": "49dea11be8252858.c"},
+ "log":
+ [{"message":
+   ".> LEAN_PATH=/path/to/core-build/.lake/build/lib/lean /path/to/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /path/to/core-build/Core.lean -o /path/to/core-build/.lake/build/lib/lean/Core.olean -i /path/to/core-build/.lake/build/lib/lean/Core.ilean -c /path/to/core-build/.lake/build/ir/Core.c --setup /path/to/core-build/.lake/build/ir/Core.setup.json --json",
+   "level": "trace"}],
+ "inputs":
+ [["Core:deps",
+   [["deps",
+     [["Core/Core:extraDep", [["@Core:extraDep", "00000000000006bb"]]],
+      ["imports",
+       [["Core.Basic transitive imports", "b5729157f48169c5"],
+        ["Core.Basic:importArts", "53288f32271deb4b"]]]]],
+    ["libs",
+     [["import dynlibs", "00000000000006bb"],
+      ["package external libraries", "00000000000006bb"],
+      ["module dynlibs", "00000000000006bb"],
+      ["module plugins", "00000000000006bb"]]]]],
+  ["Lean 4.36.0, commit 2325fd252a14790df0dd209cdab806e196f3f98f",
+   "175544d4d7bc4760"],
+  ["/path/to/core-build/Core.lean",
+   "b3499aaecd4ff4d9"],
+  ["options", "00000000000006bb"],
+  ["isModule: false", "12ccd43ce6fa54d5"],
+  ["Module.name: Core", "7fcccb3d422ff7a1"],
+  ["Package.id?: (some Core)", "e451dc99211132a6"],
+  ["Module.leanArgs: #[]", "00000000000006bb"]],
+ "depHash": "855efae98a779350"}

@@ -1,0 +1,10 @@
+name = "Example"
+defaultTargets = ["Example"]
+
+[[require]]
+name = "LeanArchitect"
+git = "https://github.com/hanwenzhu/LeanArchitect.git"
+rev = "v4.31.0"
+
+[[lean_lib]]
+name = "Example"

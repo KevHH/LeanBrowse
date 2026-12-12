@@ -1,0 +1,68 @@
+# Runs the unit tests and the other checks of LeanBrowse (tools/check.py) in three browsers, each in a job of its own,
+# so that the Actions page shows each browser's result apart: "Checks (Chromium)", the engine of Chrome and Edge;
+# "Checks (Firefox)"; and "Checks (WebKit, served)", Safari's engine, which needs the page served. A failure in one
+# browser does not stop the others.
+# It fetches one small public project, builds no Lean project and needs no secrets. Each action is pinned to a
+# commit, with its version beside it: move a pin by hand, after reading what changed.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks (${{ matrix.label }})
+    # not ubuntu-latest: that became Ubuntu 26.04, for which Playwright 1.60 (the last for Python 3.9, see
+    # tools/requirements-dev.txt) cannot install the browsers' system libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false # each browser runs to its end and shows its own result
+      matrix:
+        include:
+          - browser: chromium
+            label: Chromium
+          - browser: firefox
+            label: Firefox
+          - browser: webkit
+            label: WebKit, served
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes: leave no token to the packages and the browser
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # --require-hashes: pip installs only the versions and files that tools/requirements-dev.txt names
+      - run: python -m pip install --require-hashes -r tools/requirements-dev.txt
+      - name: Install ${{ matrix.label }}, with the system libraries it needs
+        run: python -m playwright install --with-deps "$BROWSER"
+        env:
+          BROWSER: ${{ matrix.browser }}
+      # The walk through a large project needs a project with a main result, and a fresh copy has none: cliquefree
+      # is a small public one (Apache-2.0). It is fetched at one commit, so that a change there cannot fail these
+      # checks; move the commit on purpose. Nothing from it is run.
+      - name: Clone cliquefree, a small public LeanArchitect project
+        run: |
+          git init -q "$RUNNER_TEMP/cliquefree"
+          cd "$RUNNER_TEMP/cliquefree"
+          git fetch -q --depth 1 https://github.com/ed359/cliquefree 40a7ec158d5f88bb23f16ad1d13c74814082a095
+          git checkout -q FETCH_HEAD
+      - name: Run the checks in ${{ matrix.label }}
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          if [ "$BROWSER" = webkit ]; then
+            # WebKit blocks the maths fonts of a page opened from disk, so the folder is served, from this step,
+            # whose processes live as long as the checks; they start once it answers
+            python -m http.server 8000 --bind 127.0.0.1 -d . > "$RUNNER_TEMP/server.log" 2>&1 &
+            curl -sf --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8000/index.html
+            python tools/check.py --browser webkit --url http://127.0.0.1:8000/ --samples "$RUNNER_TEMP/cliquefree"
+          else
+            python tools/check.py --browser "$BROWSER" --samples "$RUNNER_TEMP/cliquefree"
+          fi

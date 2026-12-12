@@ -1,0 +1,16 @@
+# Cached copies of your own projects. They contain those projects' full Lean source.
+data/
+# Local Python environment for the developer checks
+.venv/
+__pycache__/
+.DS_Store
+# What Lake makes when the example is opened in an editor with Lean: its packages and build
+examples/first-project/.lake/
+# Only for the author: the design records and research, the guided tour of the code with its release lists,
+# and the tool that measures the layout on real projects
+research/
+docs/codebase.html
+tools/layout_metrics.py
+SECURITY_AUDIT_*.md
+TODO_*.md
+TODO_*.txt
