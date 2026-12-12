@@ -28,7 +28,8 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # LeanBrowse's folder
 TEMPLATE = 'docs-page.html'                                           # the frame of docs.html, in ROOT
-FILES = ['css/docs.css', 'js/docs.js', 'docs/images']               # what docs.html needs beside it
+FILES = ['css/docs.css', 'js/docs.js', 'docs/images',               # what docs.html needs beside it, with the
+         'css/favicon.svg', 'css/favicon-32.png', 'css/apple-touch-icon.png']   # icon it shares with index.html
 # The page's links to a document, such as Getting started: href="docs/….md#…" in HTML, href: 'docs/….md#…' in a
 # script. Only links: a comment that names a document is left as it is.
 DOC_LINK = re.compile(r'''(href(?:=|:\s*)(["']))docs/([\w-]+\.md)(?:#([\w-]+))?(?=\2)''')

@@ -9,10 +9,10 @@ import re
 import shutil
 import tempfile
 
-from checks.common import (EXAMPLE, FIXTURES, ROOT, VERSO_SAMPLE, ask, check, choose_folder, focus_shows,
-                           is_logo_link, logo_links, long_messages, messages_are_short, new_page, no_errors,
-                           open_folder, open_page, opens_in_new_tab, read_text, screenshot, serving, set_folder,
-                           wait_until, watch, write_tree)
+from checks.common import (DISK_URL, EXAMPLE, FIXTURES, ROOT, VERSO_SAMPLE, ask, check, choose_folder, focus_shows,
+                           has_tab_icons, is_logo_link, logo_links, long_messages, messages_are_short, new_page,
+                           no_errors, open_folder, open_page, opens_in_new_tab, read_text, screenshot, serving,
+                           set_folder, tab_icons, wait_until, watch, write_tree)
 from checks.large_project import walk
 from checks.progress import progress_checks
 
@@ -649,6 +649,20 @@ def logo_link(browser, url):
           + ('' if is_right else ': %s' % opened))
     no_errors(errors)
     page.close()
+
+
+def tab_icon(browser, url):
+    """The page declares LeanBrowse's icon for the browser's tab: the logo drawn as an SVG, with PNGs at 32 px, for a
+    browser without SVG icons, and at 180 px, for a phone's home screen. Each loads and decodes under the page's own
+    policy, whose img-src Firefox applies to the tab's icon: opened from disk and through tools/serve.py, in every
+    browser, and at --url if it is given."""
+    print('the icon of the browser’s tab')
+    with serving(EXAMPLE) as (served, _, _):
+        for how, address in [('opened from disk', DISK_URL), ('through tools/serve.py', served)] + (
+                [('at ' + url, url)] if url != DISK_URL else []):
+            is_right, seen = has_tab_icons(tab_icons(browser, address))
+            check(is_right, 'the page, %s, declares LeanBrowse’s icon for the tab, an SVG with PNGs at 32 and 180 '
+                            'px, and each loads and decodes under the page’s own policy%s' % (how, seen))
 
 
 # a title too long for the top bar at any width, as cliquefree's is
@@ -1445,6 +1459,7 @@ def page_checks(browser, url, shots):
     online_index(browser, url)
     project_menu(browser, url)
     logo_link(browser, url)
+    tab_icon(browser, url)
     project_pill(browser, url)
     open_note(browser, url)
     waiting_message(browser, url)

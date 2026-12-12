@@ -32,12 +32,14 @@ without a line. The tools do not depend on the browser, and most page subjects a
   * editing.py         tools/serve.py: what it serves, what it refuses and what it writes, and editing a project
                        through the page
     download.py        the download that tools/release.py packages, opened from disk: the files it holds, its
-                       links to the documents, which lead to docs.html, and the search and the logo of docs.html;
+                       links to the documents, which lead to docs.html, the search and the logo of docs.html, and
+                       the icon of the tab, also through its tools/serve.py;
                        * tools/release.py itself. A download has neither tools/release.py nor tools/docs_html.py,
                        and then these checks are skipped, with a line
     page.py            a chosen result on the map, links drawn straight, a title on two lines, long notes in the
                        details panel, the Lean source in a large window, a phone-sized window, the project menu,
-                       the logo, a link to the LeanBrowse website, the note under “Open a folder…” and the message
+                       the logo, a link to the LeanBrowse website, the icon of the tab (also through tools/serve.py),
+                       the note under “Open a folder…” and the message
                        while the browser lists a folder's files, the warning about arrows from the text, which
                        opens without moving the buttons beside it, the online index; * most other
                        subjects, such as folders opened one after another, with progress.py (progress, the start

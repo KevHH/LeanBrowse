@@ -1,8 +1,9 @@
 """Checks of the download that tools/release.py packages. It holds exactly the files listed there, with docs.html;
 tools/release.py refuses a package that is not right. Opened from disk, the package's page links to the documents in
 docs.html, beside it, and not to their Markdown, and each link opens the right document there; the logo of docs.html
-leads to the LeanBrowse website, in a new tab; neither page asks for anything outside the package; and packaging
-leaves LeanBrowse's own files as they are. The rest of docs.html, from disk, is checked in demo_site.py
+leads to the LeanBrowse website, in a new tab; neither page asks for anything outside the package; both have
+LeanBrowse's icon for the tab, from the package, also through its tools/serve.py; and packaging leaves LeanBrowse's
+own files as they are. The rest of docs.html, from disk, is checked in demo_site.py
 (docs_in_download). check.py runs these only when tools/release.py and tools/docs_html.py are there: a download has
 neither.
 """
@@ -17,8 +18,9 @@ import tempfile
 import zipfile
 
 import release
-from checks.common import (ROOT, VERSO_SAMPLE, check, choose_folder, focus_shows, is_logo_link, logo_links,
-                           new_page, no_errors, opens_in_new_tab, wait_until, watch, write_tree)
+from checks.common import (ROOT, VERSO_SAMPLE, check, choose_folder, focus_shows, has_tab_icons, is_logo_link,
+                           logo_links, new_page, no_errors, opens_in_new_tab, serving, tab_icons, wait_until, watch,
+                           write_tree)
 
 # a link of the page that leads to a document, as written in LeanBrowse's folder or in the package
 TO_A_DOCUMENT = re.compile(r'(^|/)docs/[\w-]+\.md|(^|/)docs\.html(#|$)')
@@ -66,6 +68,7 @@ def download_checks(browser):
         logo_in_docs(browser, folder)
         search_in_docs(browser, folder)
         search_keeps_its_state(browser, folder)
+        icons_in_download(browser, folder)          # last: its tools/serve.py may write bytecode into the package
 
 
 # files of LeanBrowse's folder that a download must not hold: the owner's, the website's, and what makes a release
@@ -419,6 +422,19 @@ def logo_in_docs(browser, folder):
                                                 else ': %s' % [focus[1], clicked, outside, failed]))
     no_errors(errors)
     page.close()
+
+
+def icons_in_download(browser, folder):
+    """The download's index.html and docs.html declare LeanBrowse's icon for the browser's tab, and each icon, a file
+    of the package, loads and decodes under the page's own policy: opened from disk, and through the download's own
+    tools/serve.py, which serves docs.html beside index.html."""
+    with serving(os.path.join(folder, 'examples', 'first-project'), home=folder) as (served, _, _):
+        for name, address in (('index.html', served), (release.DOCS, served.split('?')[0] + release.DOCS)):
+            for how, url in (('opened from disk', pathlib.Path(folder, name).as_uri()),
+                             ('through its tools/serve.py', address)):
+                is_right, seen = has_tab_icons(tab_icons(browser, url))
+                check(is_right, 'the download’s %s, %s, declares LeanBrowse’s icon for the tab, and each of its '
+                                'files loads and decodes under the page’s own policy%s' % (name, how, seen))
 
 
 SEARCHED = 'PUBLISH map'                               # two words, in any case, that the heading "Publish a map" holds

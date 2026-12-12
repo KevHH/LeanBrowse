@@ -4,6 +4,7 @@
     open_page, open_folder, ask, …      LeanBrowse in a hidden browser
     long_messages, messages_are_short   blocks of the page's own messages longer than MESSAGE_LIMIT
     logo_links, opens_in_new_tab, …     the logo (⌕), a link to the LeanBrowse website, on each page
+    tab_icons, has_tab_icons            the icon of the browser's tab, on each page
     run_tool, serving                   the tools, such as tools/cache.py and tools/serve.py, run as a user runs them
     copy_scripts                        the files tools/cache.py wrote, to load into a page in place of data/
     write_tree, VERSO_SAMPLE            small projects made for a check
@@ -213,6 +214,62 @@ def opens_in_new_tab(page, selector):
         seen = [str(e).splitlines()[0], None, sent, page.url == before]
     page.context.unroute(other_site, answer)
     return seen
+
+
+# ---------------------------------------------------------------- the icon of the browser's tab
+
+# The icons that each page declares, in this order: [rel, address, sizes, width, height]. The SVG is the logo drawn
+# as shapes; the PNGs are for a browser without SVG icons, and for a phone's home screen.
+ICONS = [['icon', 'css/favicon-32.png', '32x32', 32, 32], ['icon', 'css/favicon.svg', None, 32, 32],
+         ['apple-touch-icon', 'css/apple-touch-icon.png', None, 180, 180]]
+ICON_FILES = tuple(address.rsplit('/', 1)[1] for _, address, *_ in ICONS)
+
+
+def tab_icons(browser, url):
+    """Open `url` and load each icon the page declares into an image of the page, under the page's own
+    Content-Security-Policy, whose img-src Firefox applies to the tab's icon: [[rel, address, sizes, width, height]
+    …], with a width and height of 0 for an icon that does not load and decode; and what went wrong meanwhile with an
+    icon: each address that img-src blocked, each request for an icon that failed, and each message logged as an
+    error or warning that names an icon or the policy."""
+    page = new_page(browser)
+    page.add_init_script('''window.__blockedImages = [];
+        document.addEventListener('securitypolicyviolation', event => {
+          if (event.effectiveDirective === 'img-src') window.__blockedImages.push(event.blockedURI); });''')
+    wrong = []
+
+    def is_icon(address):
+        return urllib.parse.urlsplit(address).path.endswith(ICON_FILES + ('/favicon.ico',))
+    page.on('requestfailed', lambda request: is_icon(request.url) and wrong.append('failed: ' + request.url))
+    page.on('response', lambda answer: is_icon(answer.url) and answer.status >= 400
+            and wrong.append('%d: %s' % (answer.status, answer.url)))
+    named = re.compile('|'.join(map(re.escape, ICON_FILES + ('favicon.ico',))) + r'|Content.Security.Policy|img-src',
+                       re.I)
+    page.on('console', lambda message: message.type in ('error', 'warning') and named.search(message.text)
+            and wrong.append(message.text))
+    page.goto(url)
+    icons = page.evaluate('''async () => {
+        const links = [...document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"]')];
+        const icons = await Promise.all(links.map(async link => {
+          const image = new Image();
+          image.src = link.href;
+          const decoded = await image.decode().then(() => true, () => false);
+          return [link.rel, link.getAttribute('href'), link.getAttribute('sizes'),
+                  decoded ? image.naturalWidth : 0, decoded ? image.naturalHeight : 0];
+        }));
+        await new Promise(resolve => setTimeout(resolve, 300));  // a blocked image is reported a moment later
+        return icons;
+    }''')
+    wrong += ['blocked by img-src: ' + address for address in page.evaluate('window.__blockedImages')]
+    page.close()
+    return icons, wrong
+
+
+def has_tab_icons(found):
+    """Whether `found`, what tab_icons() saw, is LeanBrowse's icons, each loaded and decoded at its size, with
+    nothing wrong; with what was seen, for a message, if not."""
+    icons, wrong = found
+    is_right = icons == ICONS and not wrong
+    return is_right, '' if is_right else ': %s %s' % (icons, wrong[:3])
 
 
 # ---------------------------------------------------------------- LeanBrowse's own tools

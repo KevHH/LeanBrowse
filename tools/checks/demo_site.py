@@ -26,8 +26,8 @@ import cache
 import demo_website
 import docs_html
 import website
-from checks.common import (EXAMPLE, ROOT, ask, check, focus_shows, logo_links, new_page, no_errors, read_text,
-                           wait_until, watch, write_tree)
+from checks.common import (EXAMPLE, ROOT, ask, check, focus_shows, has_tab_icons, logo_links, new_page, no_errors,
+                           read_text, tab_icons, wait_until, watch, write_tree)
 from checks.same_reading import with_colons
 
 
@@ -988,6 +988,7 @@ def website_in_browser(browser, site, keys):
                     'started and the rest in docs.html' + ('' if is_right else ' %s %s' % (opened, to_docs)))
     own_folder_from_demo(page, site)
     logos_on_the_website(page, site, about)
+    icons_on_the_website(browser, site)
     not_yet_leanarchitect(page, site, about)
 
     page.goto(site + 'docs.html#algorithms/2-hiding-results')
@@ -1108,6 +1109,16 @@ def logos_on_the_website(page, site, about):
     is_right = focus[0] and clicked == [site + 'index.html', 0]
     check(is_right, 'keyboard focus shows on the logo in the website’s foot, and a click on it from docs.html opens '
                     'the front page in the same tab' + ('' if is_right else ': %s %s' % (focus[1], clicked)))
+
+
+def icons_on_the_website(browser, site):
+    """The front page, docs.html and the demo declare LeanBrowse's icon for the browser's tab, and each icon, a file
+    of the site, loads and decodes under the page's own policy, in a subfolder of a web server, as on GitHub Pages."""
+    for name, address in (('front page', site), ('docs.html', site + 'docs.html'),
+                          ('demo', site + demo_website.APP + '/')):
+        is_right, seen = has_tab_icons(tab_icons(browser, address))
+        check(is_right, 'the website’s %s declares LeanBrowse’s icon for the tab, and each of its files loads and '
+                        'decodes under the page’s own policy, in a subfolder of the site%s' % (name, seen))
 
 
 # The front page's section for a project that does not use LeanArchitect yet, which the grey line under the hero's
