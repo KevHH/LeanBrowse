@@ -137,7 +137,7 @@
    */
   function parseHints(text, warn) {
     const hints = {};
-    for (const part of splitHints(text)) {
+    for (const part of splitHints(text, warn)) {
       const setting = /^([A-Za-z]+)\s*=\s*([\s\S]*)$/.exec(part);
       const key = setting && setting[1].toLowerCase();
       const value = setting ? setting[2].replace(/^\{([\s\S]*)\}$/, '$1').trim() : '';
@@ -160,22 +160,30 @@
     return hints;
   }
 
-  /** The parts of a hint between commas, except commas inside {braces}. */
-  function splitHints(text) {
+  const REASON = /\s*supporting\s*=\s*[^\s{]/iy, HINT = /\s*[A-Za-z]+\s*=/y;
+
+  /** The parts of a hint between commas, except commas inside {braces}; none, with a warning, if a brace has no
+   *  partner. The reason of a supporting detail is prose: without braces, a comma ends it only before another hint. */
+  function splitHints(text, warn) {
+    const startsHere = (pattern, at) => {
+      pattern.lastIndex = at;
+      return pattern.test(text);
+    };
     const parts = [];
-    let depth = 0;
-    let part = '';
-    for (const character of text + ',') {
-      if (character === '{') depth++;
-      else if (character === '}') depth--;
-      if (character === ',' && depth <= 0) {
-        parts.push(part.trim());
-        part = '';
-      } else {
-        part += character;
-      }
+    let depth = 0, start = 0, isReason = startsHere(REASON, 0);
+    for (let at = 0; at <= text.length && depth >= 0; at++) {
+      if (text[at] === '{') depth++;
+      else if (text[at] === '}') depth--;
+      const isEnd = at === text.length ||
+        (text[at] === ',' && depth === 0 && (!isReason || startsHere(HINT, at + 1)));
+      if (!isEnd) continue;
+      parts.push(text.slice(start, at).trim());
+      start = at + 1;
+      isReason = startsHere(REASON, start);
     }
-    return parts.filter(Boolean);
+    if (depth === 0) return parts.filter(Boolean);
+    warn('a “{” or “}” has no partner in “' + text.trim() + '”');
+    return [];
   }
 
   Object.assign(Parser, { readAttributes, readUsesField, parseHints });

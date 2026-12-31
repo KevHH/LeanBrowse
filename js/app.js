@@ -1,16 +1,19 @@
 /* The page: what it shows, and what happens on a click.                              START READING HERE
  *
- * The page has a top bar, Contents on the left, one of three views in the middle (Map, Focus or Read), and the
- * details panel on the right. index.html holds the empty page. The rest is in js/app/, loaded before this file:
+ * The page has a top bar, Contents on the left, one of four views in the middle (Map, Focus, Read or To check),
+ * and the details panel on the right. index.html holds the empty page. The rest is in js/app/, loaded before this file:
  *
  *   shared.js      the state of the page, and small helpers that all the others use: read it next
  *   settings.js    settings, colours, theme, and showing or hiding the two side panels
+ *   kept.js        the copies of opened folders that this browser keeps
  *   open.js        how a project gets into the page, and what happens when it is shown
  *   canvas.js      a surface that can be moved and zoomed, and the links drawn on it
  *   views.js       the views drawn on a canvas: Map and Focus
  *   read.js        the Read view, and Contents
+ *   check.js       the view To check
  *   details.js     the details panel, and the cards that appear under the mouse
  *   edit-form.js   editing a result in the details panel, when tools/serve.py serves the page with --allow-edit
+ *   place.js       the reader's place in the page, kept while the project is read again
  *
  * How they work together:
  * - What changes is in one object, `state` (shared.js), but for what each view keeps of its own (views.js: the
@@ -35,56 +38,83 @@
     app.mapView = new app.MapView($('#map'));
     app.focusView = new app.FocusView($('#focus'));
     app.startSettings();
+    $('#focus-msg').after($('#view-map .from-text').cloneNode(true));       // Focus has the same warning as the map
     for (const id of ['needs-depth', 'used-depth']) {
       $('#' + id).innerHTML = [0, 1, 2, 3].map(depth => `<button data-d="${depth}">${depth}</button>`).join('') +
         '<button data-d="Infinity">all</button>';
     }
     fillProjectMenu();
+    if (!app.isSite) app.listKept();
 
     document.addEventListener('click', click);
     document.addEventListener('keydown', keydown);
     $('#palette input').addEventListener('input', event => search(event.target.value));
     addEventListener('popstate', () => {         // Back and Forward, or a new address typed in
       const id = projectInAddress();
-      if (id && id !== state.id) app.openCached(id);
-      else readAddress();
+      if (id && id !== state.id) app.openProject(id);
+      else {
+        if (state.project) app.stopOpening();    // else nothing would be left on the page
+        readAddress();
+      }
     });
     openFirstProject();
   }
 
+  /** List the folders opened in this browser, the projects that tools/serve.py serves, and the cached copies. */
   function fillProjectMenu() {
-    const copies = window.LEANBROWSE_INDEX || [];
-    // of two copies with the same id, in data/ and in examples/cached/, the first is the one that opens
+    if (app.isSite) {
+      const pill = $('#project > button');
+      pill.disabled = true;
+      pill.removeAttribute('title');
+      pill.removeAttribute('aria-haspopup');
+      return;
+    }
+    const { projects: served } = state.server;
+    const opened = new Map(app.kept.map(copy => [copy.id, copy]));
+    for (const [id, { project, source }] of app.folders) {
+      const isKept = opened.has(id) && opened.get(id).at >= source.at;
+      if (!isKept) opened.set(id, { ...app.menuEntry(source, project.meta), isInTab: true });
+    }
+    const here = [...opened.values()].sort((a, b) => b.at - a.at);
+    const copies = here.concat(served, window.LEANBROWSE_INDEX || []);
+    // of two with the same id, such as two copies, in data/ and in examples/cached/, the first is the one that opens
     const projects = copies.filter((copy, k) => copies.findIndex(other => other.id === copy.id) === k);
-    const items = projects.map(({ id, title, folder, cached }) => {
-      const about = cached ? 'cached copy of ' + cached : 'cached copy';
+    const items = projects.map(({ id, title, folder, cached, at, isInTab }) => {
+      let about = cached ? 'cached copy of ' + cached : 'cached copy';
+      if (served.some(project => project.id === id)) about = 'read from its folder';
+      if (app.isFolder(id)) {
+        about = `${isInTab ? 'opened in this tab' : 'copy kept in this browser'}, read ${timeOf(at)}`;
+      }
       return `<button data-project="${esc(id)}"><b>${texTitle(title)}</b>` +
         `<small>${esc(folder)} · ${esc(about)}</small></button>`;
     });
     $('#project-menu').innerHTML = items.join('') + '<button data-project="@folder"><b>Open a folder…</b>' +
-      '<small>Read a LeanArchitect project from this computer</small></button>' + OPEN_NOTE;
+      '<small>Read a LeanArchitect project from this computer</small></button>' + OPEN_NOTE +
+      (app.hasKept ? '<button data-act="clear-kept"><b>Clear the kept copies</b>' +
+        '<small>Remove all opened folders from this browser. Your files are not changed</small></button>' : '');
   }
+
+  const timeOf = at => new Date(at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
 
   // Under “Open a folder…”, here and on the start screen (index.html): the browser lists every file of the folder
   // before it hands them over, Mathlib's in .lake too, and may ask whether to “upload” them (see pickFolderAsFiles
   // in open.js). Outside the button, as a link may not be inside one.
-  const OPEN_NOTE = '<p class="open-note">Nothing is uploaded · a built project may take ~30&nbsp;s · ' +
-    '<a class="faster" href="docs/user-guide.md#see-your-changes" target="_blank" rel="noopener">' +
-    'Faster: tools/serve.py</a> · ' +
-    '<a class="faster" href="docs/user-guide.md#see-your-changes" target="_blank" rel="noopener">' +
-    'Keep it in the menu: tools/cache.py</a></p>';
+  const OPEN_NOTE = $('#empty .open-note').outerHTML;
 
   /**
    * The token of tools/serve.py, or null. It is a password: the page takes it out of the address at once, so that
-   * it is not in the history or in a copied link, and keeps it for this tab only, so that a reload still works.
+   * it is not in the history or in a copied link, and keeps it for this tab only, so that a reload still works, unless
+   * the browser refuses that.
    */
   function serverToken() {
     const fromAddress = new URLSearchParams(location.search).get('token');
-    if (fromAddress) {
-      sessionStorage.setItem('lb-token', fromAddress);
-      history.replaceState(null, '', location.pathname + location.hash);
+    if (fromAddress) history.replaceState(null, '', location.pathname + location.hash);
+    try {
+      if (fromAddress) sessionStorage.setItem('lb-token', fromAddress);
+      return sessionStorage.getItem('lb-token');
+    } catch {
+      return fromAddress;
     }
-    return sessionStorage.getItem('lb-token');
   }
 
   /** The project that tools/serve.py serves, or the one in the address, or the first in the menu. */
@@ -92,12 +122,12 @@
     const token = location.protocol.startsWith('http') && serverToken();
     if (token) {
       state.server.token = token;
-      return app.openServed();
+      return app.startServed();
     }
     const copies = window.LEANBROWSE_INDEX || [], wanted = projectInAddress();
     const first = copies.find(copy => copy.id === wanted) || copies[0];
-    if (first) app.openCached(first.id);
-    else $('#empty').hidden = false;
+    const openIt = () => (first ? app.openCached(first.id) : ($('#empty').hidden = false));
+    return app.isFolder(wanted) && !app.isSite ? app.openAgain(wanted, openIt) : openIt();
   }
 
   /* ---------- clicks ----------
@@ -106,7 +136,7 @@
    * before the line for the whole. */
   const CLICKS = [
     // the top bar
-    ['#project > button', () => { $('#project-menu').hidden = !$('#project-menu').hidden; }],
+    ['#project > button', openMenu],
     ['[data-project]', button => openFromMenu(button.dataset.project)],
     ['#views button', tab => setView(tab.dataset.view)],
     ['[data-level]', button => app.chooseLevel(+button.dataset.level)],
@@ -125,19 +155,21 @@
     // buttons that say by name what they do: see ACTIONS
     ['[data-act]', button => ACTIONS[button.dataset.act]()],
     ['[data-copy]', copy],
-    ['[data-expand]', app.showSource],           // the Lean source in a large window; a link in it closes it
+    ['.untagged a', () => {}],                   // the place in the repository: the browser follows the link
+    ['[data-expand], [data-untagged-source]', app.showSource],    // the Lean source in a large window; a link in it closes it
     ['#empty-open', app.openFolder],
     ['#toast button', app.hideToast],
     // Contents
     ['#outline .tw:not(.leaf)', arrow => app.toggleRow(arrow.closest('.o'))],
     ['#outline .orow', button => openInContents(button.closest('.o'))],
     // the list of the search
-    ['#palette li', pickFound],
+    ['#palette li[data-n], #palette li[data-g]', pickFound],
     // links in text, also in the title of a card in Read, so before its header. A library name can also have a
     // data-g, which is not a group: the browser follows its link.
     ['a.lx', () => {}],
     ['a[data-n]', link => select(+link.dataset.n, { reveal: !link.closest('.rc header') })],
     ['a[data-g]', link => showGroup(link.dataset.g)],
+    ['#check-body .nd', box => select(+box.dataset.n)],
     ['.rc header', header => select(+header.parentNode.dataset.n)],
     // the dark area around a dialog belongs to the dialog's own element
     ['#settings', (dialog, target) => { if (target === dialog) dialog.close(); }],
@@ -150,23 +182,34 @@
     map: showOnMap,
     read: readInContext,
     path: pickPath,
+    untagged: () => goToPart('#untagged'),
+    libraries: () => goToPart('#libraries'),
     unpath: () => changeFocus({ pathTo: null }),
     // editing it
-    edit: () => app.openForm(state.graph.nodes[state.selected].id),
+    edit: () => app.openForm(state.graph.nodes[state.selected].edit.key),
     'cancel-edit': app.closeForm,
     stage: () => app.stage(state.selected),
     review: () => app.review(true),
     unreview: () => app.review(false),
     discard: app.discardStaged,
     apply: app.applyStaged,
+    'read-again': app.readKeepingEdits,
     // the page
     reduce: app.toggleSimplify,
     reset: app.resetSettings,
     'online-index': app.useOnlineIndex,
+    'clear-kept': app.clearKept,
+    'cancel-opening': app.cancelOpening,
   };
 
+  /** In To check. */
+  function goToPart(heading) {
+    $(heading).focus({ preventScroll: true });
+    $(heading).scrollIntoView();
+  }
+
   // what can be clicked while no project is open
-  const ALWAYS = '#project, #empty, #toast, #settings, #settings-btn, [data-panel]';
+  const ALWAYS = '#project, #empty, #loading, #toast, #settings, #settings-btn, [data-panel]';
 
   function click(event) {
     if (!event.target.closest('#project')) $('#project-menu').hidden = true;
@@ -177,11 +220,16 @@
     }
   }
 
+  function openMenu() {
+    $('#project-menu').hidden = !$('#project-menu').hidden;
+    if (!$('#project-menu').hidden) app.listKept();                  // another tab may have kept or removed a folder
+  }
+
   function openFromMenu(id) {
     $('#project-menu').hidden = true;
     if (id === '@folder') return app.openFolder();
-    history.replaceState(null, '', '#' + id);    // no view: the project's settings say which it opens in
-    app.openCached(id);
+    startAddress(id);
+    app.openProject(id);
   }
 
   function showHelp() {
@@ -245,6 +293,7 @@
     1: () => setView('map'),
     2: () => setView('focus'),
     3: () => setView('read'),
+    4: () => setView('check'),
     f: () => { if (state.selected != null) focus(state.selected); },
     '[': () => app.togglePanel('side'),
     ']': () => app.togglePanel('detail'),
@@ -256,6 +305,13 @@
   };
 
   function keydown(event) {
+    if (event.key === 'Tab') app.linksForTab();
+    if (!$('#loading').hidden) return event.key === 'Escape' ? app.cancelOpening() : undefined;
+    if (event.key === 'Escape' && !$('#project-menu').hidden && $('#palette').hidden) {
+      $('#project-menu').hidden = true;
+      return $('#project > button').focus();
+    }
+    if ([' ', 'Enter'].includes(event.key) && $('#palette').hidden && app.followLink()) return event.preventDefault();
     if ($('#settings').open || $('#source-box').open || !state.project) return;     // a dialog handles its own keys
     if (!$('#palette').hidden) return searchKey(event);
     const isTyping = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
@@ -270,7 +326,7 @@
 
   /* ---------- choosing a result ---------- */
   /** Choose result i, or none (null). Options: `reveal` brings it into view; `silent` is for choices that the
-   *  page makes by itself: they do not change the address. */
+   *  page makes by itself: they neither change the address nor open the drawer with the details. */
   function select(i, { reveal, silent } = {}) {
     if (i != null && state.graph.tier[i] > state.level) {       // hidden at this level of detail: show more
       state.level = state.graph.tier[i];
@@ -287,12 +343,15 @@
       else app.mapView.mark();
     }
     if (state.view === 'read' && reveal && i != null) app.readTo(i);
+    if (state.view === 'check') app.markChecked(reveal);
     if (!silent) writeAddress();
   }
 
-  /** The level of detail went down: the chosen result may be hidden now. */
+  /** The level of detail went down: the chosen result may be hidden now, or the other end of “Path to…”. */
   function dropHiddenSelection() {
-    if (state.selected != null && state.graph.tier[state.selected] > state.level) state.selected = null;
+    const isHidden = i => i != null && state.graph.tier[i] > state.level;
+    if (isHidden(state.selected)) state.selected = null;
+    if (isHidden(app.focusView.pathTo)) app.focusView.pathTo = null;
   }
 
   /** Show a result and its neighbourhood. */
@@ -303,16 +362,22 @@
   }
 
   /* ---------- changing the view ---------- */
-  /** Show a view, and draw it. `quiet`: leave the address and the place on the map as they are. */
+  const VIEWS = window.LeanBrowseConfig.CHOICES['view.start'];
+
+  /** Show a view, and draw it. `quiet`: leave the address and the place on the map as they are. Returns a promise that
+   *  waits for the drawing. */
   function setView(view, quiet) {
     state.view = view;
     showControls();                              // first, because a hidden canvas has no size to draw in
-    if (view === 'map') drawMap(quiet);
-    else if (view === 'focus') app.renderFocus();
+    let drawn;
+    if (view === 'map') drawn = drawMap(quiet);
+    else if (view === 'focus') drawn = app.renderFocus();
+    else if (view === 'check') drawCheck(quiet);
     else if (state.selected != null) app.readTo(state.selected);
     else app.renderRead();
     app.markOutline();
     if (!quiet) writeAddress();
+    return Promise.resolve(drawn);
   }
 
   async function drawMap(quiet) {
@@ -320,13 +385,20 @@
     if (state.selected != null && !quiet) app.mapView.reveal(state.selected);
   }
 
+  function drawCheck(quiet) {
+    app.renderCheck();
+    if (!quiet) app.markChecked(true);
+  }
+
   /** Make the buttons and the visible parts of the page agree with the state. */
   function showControls() {
-    setPressed('[data-level]', button => +button.dataset.level === state.level);
-    setPressed('[data-act="reduce"]', () => state.simplify);
+    const hasLevels = state.view !== 'check';   // that view lists the same at every level, and draws no links
+    setPressed('[data-level]', button => hasLevels && +button.dataset.level === state.level);
+    setPressed('[data-act="reduce"]', () => hasLevels && state.simplify);
+    for (const button of $$('[data-level], [data-act="reduce"]')) button.disabled = !hasLevels;
     document.body.classList.toggle('simplify', state.simplify);      // see “Simplify links” in css/app.css
     for (const tab of $$('#views button')) tab.setAttribute('aria-selected', tab.dataset.view === state.view);
-    for (const view of ['map', 'focus', 'read']) $('#view-' + view).hidden = view !== state.view;
+    for (const view of VIEWS) $('#view-' + view).hidden = view !== state.view;
     for (const tools of $$('[data-for]')) tools.hidden = tools.dataset.for !== state.view;
     // over Map and Focus, for as long as the arrows are not all Lean's own (see fromTextWarning in details.js)
     const isFromText = !!state.project && state.project.stats.compiledBlueprint !== 'used';
@@ -342,7 +414,7 @@
     if (state.view === 'read') {
       state.readGroup = id;
       app.renderRead();
-      writeAddress();
+      writeAddress(true);
     } else {
       if (state.view !== 'map') {
         setView('map', true);
@@ -354,15 +426,33 @@
   }
 
   /* ---------- the address ----------
-   * #project/view/result, or #project/read/g:group. It says nothing about a folder opened here, because a link
-   * could not open that again. */
-  function writeAddress() {
+   * #project/view/result, or #project/read/g:group. That of a folder opened here is only its id, #local.…, because only
+   * this browser can open it again, and it writes its history to the disk, history.state too, and may send it to other
+   * devices. So history.state has only a number, and what it stands for is kept in memory, for Back and Forward. */
+  const placesShown = new Map();                 // that number → the address in full
+  let lastPlace = Date.now();                    // numbers from before a reload stand for nothing
+
+  /** `isPage`: a page of Read was asked for, so its address is that of the page, also while a result is chosen. */
+  function writeAddress(isPage) {
     let what = '';
-    if (state.selected != null) what = encodeURIComponent(state.graph.nodes[state.selected].id);
+    if (state.selected != null && !isPage) what = encodeURIComponent(state.graph.nodes[state.selected].id);
     else if (state.view === 'read' && state.readGroup) what = 'g:' + state.readGroup;
     const address = '#' + [state.id, state.view, what].join('/');
-    if (address !== location.hash && state.id !== 'local') history.pushState(null, '', address);
+    if (address === currentAddress()) return;
+    if (!app.isFolder(state.id)) return history.pushState(null, '', address);
+    placesShown.set(++lastPlace, address);
+    history.pushState(lastPlace, '', '#' + state.id);
   }
+
+  /** Before another project is opened: its address, with no view, as the project's settings say which it opens in. Back
+   *  leads to what the project before showed. */
+  function startAddress(id) {
+    if (!projectInAddress() && state.id) history.replaceState(null, '', '#' + state.id);      // the first one has none
+    if (id === state.id) history.replaceState(null, '', '#' + id);
+    else history.pushState(null, '', '#' + id);
+  }
+
+  const currentAddress = () => (app.isFolder(projectInAddress()) && placesShown.get(history.state)) || location.hash;
 
   function decode(text) {
     try {
@@ -374,15 +464,19 @@
 
   const projectInAddress = () => location.hash.slice(1).split('/')[0];
 
-  /** Show what the address says, if it is about the open project. */
+  /** Show what the address says, if it is about the open project. The address that the page started with may be empty, or
+   *  name no view: then the project shows as it opens. */
   function readAddress() {
-    const [id, view, what] = location.hash.slice(1).split('/');
-    if (!id || id !== state.id) return;
-    if (['map', 'focus', 'read'].includes(view)) state.view = view;
+    const [id, view, what] = currentAddress().slice(1).split('/');
+    if (!state.project || (id && id !== state.id)) return;
+    state.view = VIEWS.includes(view) ? view : state.config.view.start;
     state.selected = null;
     app.focusView.pathTo = null;
+    if (!what && state.view === 'read') state.readGroup = null;            // its first page
     if (what && what.startsWith('g:')) {
-      if (state.graph.parent.get(what.slice(2))) state.readGroup = what.slice(2);           // not the whole project
+      const group = what.slice(2), { groups, parent, direct } = state.graph;
+      // the whole project stands for the page of the results outside any chapter, if there are some
+      if (groups.has(group) && (parent.get(group) || direct(state.project.tree).length)) state.readGroup = group;
     } else if (what) {
       const i = state.graph.idIndex.get(decode(what));
       if (i !== undefined) state.selected = i;
@@ -391,6 +485,7 @@
     app.renderDetails();
     setView(state.view, true);
     if (state.view === 'map' && state.selected != null) app.mapView.reveal(state.selected);
+    if (state.view === 'check') app.markChecked(true);
   }
 
   /* ---------- searching ---------- */
@@ -411,13 +506,16 @@
     whenFound = null;
   }
 
+  const LISTED = 40;                             // results in the list of a search
+
   /** List what fits the words typed. With none typed, some main results. */
   function search(text) {
     const words = text.toLowerCase().split(/\s+/).filter(Boolean);
     const results = words.length ? findResults(words) : mainResults();
     const groups = words.length && !whenFound ? findGroups(words) : [];
-    const items = [...groups.map(foundGroup), ...results.slice(0, 40).map(foundResult)];
-    const count = `${results.length} ${plural(results.length, 'match', 'matches')}`;
+    const items = [...groups.map(foundGroup), ...results.slice(0, LISTED).map(foundResult)];
+    const count = `${results.length} ${plural(results.length, 'match', 'matches')}` +
+      (results.length > LISTED ? `, the best ${LISTED} listed` : '');
     $('#palette-count').textContent = words.length ? count : 'Main results';
     $('#palette ul').innerHTML = items.join('') || '<li class="none">Nothing matches.</li>';
     if (items.length) searchItems()[0].classList.add('on');
@@ -465,7 +563,7 @@
   const searchItems = () => $$('#palette li[data-n], #palette li[data-g]');
 
   function pickFound(item) {
-    if (!item || item.classList.contains('none')) return;
+    if (!item) return;
     const then = whenFound || (i => select(i, { reveal: true }));
     closeSearch();
     if (item.dataset.g) showGroup(item.dataset.g);
@@ -476,15 +574,33 @@
     const items = searchItems(), k = items.findIndex(item => item.classList.contains('on'));
     if (event.key === 'Escape') closeSearch();
     if (event.key === 'Enter') pickFound(items[k]);
+    if (event.key === 'Tab') {                   // the page behind it is out of reach
+      event.preventDefault();
+      $('#palette input').focus();
+    }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     event.preventDefault();
     const next = items[(k + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length];
-    if (!next) return;
-    items[k].classList.remove('on');
-    next.classList.add('on');
-    next.scrollIntoView({ block: 'nearest' });
+    if (next) markFound(next);
   }
 
-  Object.assign(app, { select, focus, setView, showControls, dropHiddenSelection, readAddress });
+  function markFound(item) {
+    $('#palette li.on').classList.remove('on');
+    item.classList.add('on');
+    item.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** List again what fits the words in an open search, once the project is read again: the list had the numbers of
+   *  before. `isMarked` finds the item that was highlighted, if it is still there. */
+  function searchAgain(isMarked) {
+    if ($('#palette').hidden) return;
+    search($('#palette input').value);
+    const item = searchItems().find(isMarked);
+    if (item) markFound(item);
+  }
+
+  Object.assign(app, {
+    select, focus, setView, searchAgain, closeSearch, showControls, dropHiddenSelection, readAddress, startAddress, fillProjectMenu, projectInAddress,
+  });
   start();
 })();

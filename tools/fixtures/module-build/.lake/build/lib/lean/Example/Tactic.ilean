@@ -1,0 +1,1 @@
+{"decls":{},"directImports":[],"module":"Example.Tactic","references":[[0,"Init.Notation","Lean.Parser.Category.tactic"],{"definition":null,"usages":[[7,18,7,24]]}],"version":6}

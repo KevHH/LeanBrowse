@@ -4,6 +4,7 @@
  *   regions(node, changes, files, who)  what to replace in which file for one result: [{ file, start, end, text }]
  *   apply(files, regions)           the new text of the files, with the regions of all changed results together
  *   diff(before, after)             the lines that differ, to show before anything is written
+ *   unquote(text)                   the text of a field written in quotes
  *   hintText, ownHints, ownDeclaration, HINT_KEYS   the display hints of a result, as the form shows and writes them
  *
  * The reader records where each piece of text is, in node.edit (js/parser/results.js):
@@ -13,6 +14,8 @@
  *   tag      the @[blueprint] tag: { file, span: [start, end] }
  *   hints    its `-- leanbrowse:` comments: { file, spans, own, all, insertAt }; `own` are the result's own,
  *            `all` also those of an enclosing section, namespace or mutual block
+ *   key      what the result is known by when the files are read again: its id, or for an instance without a name, whose
+ *            id holds its line, its header; isAlike: another one in the file has the same header
  *   proofFromDocs  true when the proof text comes from doc comments inside the proof, which are not edited here
  * Places count UTF-16 units of the file as the page read it.
  *
@@ -25,6 +28,9 @@
 
   const fail = message => { throw new Error(message); };
   const quote = text => text.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  /** The text that stands between the quotes of a Lean string, as the reader decodes it (js/parser/annotations.js,
+   *  unescaped): \" \\ \' \n and \t, and no other escape. */
+  const unquote = text => text.replace(/\\(["\\'nt])/g, (_, c) => ({ n: '\n', t: '\t' }[c] || c));
 
   /** A hint's value as it is written: `main` is yes or no. */
   function hintText(key, value) {
@@ -43,8 +49,8 @@
 
   /** Whether the project holds the result's declaration. It does not if the tag is on a library declaration. */
   const ownDeclaration = node => !!node.edit && node.edit.hints.insertAt != null;
-  const LIBRARY = 'This result is a library declaration: ' +
-    'it has no declaration in this project to hold display hints or a docstring.';
+  const LIBRARY = 'This result is a library declaration, ' +
+    'so it has no declaration in this project to hold display hints or a docstring.';
 
   /**
    * Stop if a value cannot be written. isOneLine: its place in the file is on one line. isComment: it goes inside
@@ -54,14 +60,13 @@
     const isPhrase = ['cluster', 'supporting'].includes(field);
     const hasLines = /[\r\n]/.test(value);
     if (isComment && /-\/|\/-/.test(value)) {
-      fail('It cannot contain “-/” or “/-”: Lean comments nest, so either would end or open the comment it sits in.');
+      fail('This text cannot contain “-/” or “/-”, because either would end or open a Lean comment.');
     }
     if (field === 'title' && /[\]%\r\n]/.test(value)) {
       fail('A title cannot contain “]”, “%” or a line break: ' +
         'LeanArchitect writes it unescaped into \\begin{…}[title].');
     }
-    if (isOneLine && hasLines) fail('This field is on one line in the file; keep it on one line.');
-    if (isPhrase && hasLines) fail('A hint is one line.');
+    if (isOneLine && hasLines) fail('This field is on one line in the file. Keep it on one line.');
     if (isPhrase && /[{}]/.test(value)) fail('A hint cannot contain “{” or “}”.');
     if (field === 'size' && value && !SIZES.includes(value)) fail(`The size is one of ${SIZES.join(', ')}.`);
     if (field === 'main' && value && !['yes', 'no'].includes(value)) fail('Main is yes, no, or the rule.');
@@ -111,9 +116,12 @@
 
   function replaceField({ file, span: [start, end, how] }, field, value, files) {
     const before = files.get(file).slice(start, end);
-    check(field, value, !/[\r\n]/.test(before), how === 'doc');
-    if (how === 'string') return { file, start, end, text: quote(value) };
-    if (how !== 'doc') fail('This field is not plain text; edit it in the Lean source.');
+    const isOneLine = !/[\r\n]/.test(before);
+    check(field, value, isOneLine && how !== 'string', how === 'doc');
+    if (how === 'string') {                      // on one line, a string says \n for a line break
+      return { file, start, end, text: isOneLine ? quote(value).replace(/\r?\n/g, '\\n') : quote(value) };
+    }
+    if (how !== 'doc') fail('This field is not plain text. Edit it in the Lean source.');
     const spaceBefore = /^\s*/.exec(before)[0] || ' ', spaceAfter = /\s*$/.exec(before)[0] || ' ';
     return { file, start, end, text: spaceBefore + value + spaceAfter };
   }
@@ -221,5 +229,5 @@
     return [a.length, b.length];
   }
 
-  window.LBEdit = { regions, apply, diff, hintText, ownHints, ownDeclaration, HINT_KEYS };
+  window.LBEdit = { regions, apply, diff, unquote, hintText, ownHints, ownDeclaration, HINT_KEYS };
 })();

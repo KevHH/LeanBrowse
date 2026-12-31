@@ -55,13 +55,13 @@
     const lineLength = line => (line + 1 < lineStarts.length ? lineStarts[line + 1] - 1 : source.length) - lineStarts[line];
     const uses = [];
     let outside = 0;
-    for (const key of Object.keys(ilean.references)) {
+    for (const [key, reference] of referencesIn(ilean)) {
       const constant = constantIn(key);
       if (!constant) continue;
       const name = constant.n;
       const module = withoutGuillemets(constant.m);
       const isOwn = isProjectModule(module);
-      for (const usage of usagesIn(ilean.references[key])) {
+      for (const usage of usagesIn(reference)) {
         // a place must be inside its line: a column past its end would point into the lines after it
         if (usage[0] >= lineStarts.length || usage[2] >= lineStarts.length ||
             usage[1] > lineLength(usage[0]) || usage[3] > lineLength(usage[2])) {
@@ -97,14 +97,36 @@
   const standsAlone = (source, start, end) =>
     !/[\p{L}\p{N}_'!?.]/u.test(source[start - 1] || ' ') && !/[\p{L}\p{N}_'!?]/u.test(source[end] || ' ');
 
-  /** The keys of `references` are JSON: {"c":{"m":module,"n":name}} for a constant. Others give null. */
+  /* ----- the two forms of `references` -----
+   * Lean's own server reads .ilean files, and their form changes with it. Up to version 5, which Lean 4.36 writes,
+   * `references` is an object, whose keys are JSON as text: '{"c":{"m":module,"n":name}}' for a constant. In
+   * version 6, from Lean v4.37.0-rc1 on, it is a list in which each key is followed by its value, and the key of a
+   * constant is [0, module, name]. */
+
+  const NEWEST_ILEAN = 6;
+
+  /** Whether an .ilean file, parsed, has a form that referencesIn() reads. An old or made-up one may lack a version. */
+  function isReadableIlean({ version, references }) {
+    if (!references || typeof references !== 'object') return false;
+    if (Array.isArray(references)) return Number(version) === NEWEST_ILEAN && references.length % 2 === 0;
+    return version === undefined || Number(version) < NEWEST_ILEAN;
+  }
+
+  /** The names that an .ilean file has uses of, each with those uses: [key, reference] pairs. */
+  function referencesIn({ references }) {
+    if (!Array.isArray(references)) return Object.entries(references);
+    return references.flatMap((key, i) => (i % 2 ? [] : [[key, references[i + 1]]]));
+  }
+
+  /** The constant { m: module, n: name } that a key stands for, or null: it can also stand for a variable. */
   function constantIn(key) {
+    let constant = null;
     try {
-      const constant = JSON.parse(key).c;
-      return [constant.m, constant.n].every(text => text && typeof text === 'string') ? constant : null;
+      constant = Array.isArray(key) ? key[0] === 0 && { m: key[1], n: key[2] } : JSON.parse(key).c;
     } catch (e) {
-      return null;
+      return null;                                 // the file can come from anyone
     }
+    return constant && [constant.m, constant.n].every(text => text && typeof text === 'string') ? constant : null;
   }
 
   /** The places where a constant is used: [first line, column, last line, column] each. */
@@ -161,63 +183,30 @@
   /**
    * The hash that Lake notes for the text of a Lean file, as 16 hex digits: Hash.ofText in Lake/Build/Trace.lean,
    * which is mixHash 1723 (String.hash text), after each \r\n has become \n. String.hash is MurmurHash64A of the
-   * UTF-8 bytes with seed 11, and mixHash is lean_uint64_mix_hash in lean.h. The 64-bit numbers are kept as two
-   * 32-bit halves, which is faster than BigInt.
+   * UTF-8 bytes with seed 11, and mixHash is lean_uint64_mix_hash in lean.h.
    */
   function lakeHash(text) {
-    const hash = murmurHash64A(new TextEncoder().encode(text.replace(/\r\n/g, '\n')), 11);
-    // mixHash(1723, hash): k = hash * M; k ^= k >> 47; k ^= M; then (1723 ^ k) * M
-    timesM(hash.high, hash.low);
-    const high = (product.high ^ M_HIGH) >>> 0;
-    const low = (product.low ^ (product.high >>> 15) ^ M_LOW ^ 1723) >>> 0;
-    timesM(high, low);
-    return hex(product.high) + hex(product.low);
+    const hash = murmurHash64A(new TextEncoder().encode(text.replace(/\r\n/g, '\n')), 11n);
+    return times(1723n ^ shifted(times(hash, M)) ^ M, M).toString(16).padStart(16, '0');
   }
 
-  const hex = half => half.toString(16).padStart(8, '0');
+  const M = 0xc6a4a7935bd1e995n;                   // MurmurHash64A's multiplier
+  const times = (a, b) => BigInt.asUintN(64, a * b);
+  const shifted = x => x ^ (x >> 47n);
 
-  // M = 0xc6a4a7935bd1e995, MurmurHash64A's multiplier, in two halves
-  const M_HIGH = 0xc6a4a793, M_LOW = 0x5bd1e995;
-  // what timesM() gives: an object that is filled again, rather than one made for each of millions of products
-  const product = { high: 0, low: 0 };
-
-  /** The 64-bit number (high, low) times M, modulo 2^64, into `product`. */
-  function timesM(high, low) {
-    // low * M_LOW needs all 64 bits: from 16-bit pieces, whose products are exact in a JavaScript number
-    const a = low >>> 16, b = low & 0xffff, c = M_LOW >>> 16, d = M_LOW & 0xffff;
-    const bd = b * d, ad = a * d, bc = b * c;
-    const middle = (bd >>> 16) + (ad & 0xffff) + (bc & 0xffff);
-    const carry = a * c + (ad >>> 16) + (bc >>> 16) + (middle >>> 16);
-    product.high = (Math.imul(high, M_LOW) + Math.imul(low, M_HIGH) + carry) >>> 0;
-    product.low = Math.imul(low, M_LOW) >>> 0;
-  }
-
-  /** MurmurHash64A of `bytes` (a Uint8Array), as { high, low }. x ^= x >> 47 is low ^= high >>> 15. */
   function murmurHash64A(bytes, seed) {
-    const length = bytes.length;
-    timesM(Math.floor(length / 2 ** 32), length >>> 0);
-    let high = product.high, low = (product.low ^ seed) >>> 0;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, length);
-    const end = length - (length & 7);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    const end = bytes.length - bytes.length % 8;
+    let hash = seed ^ times(BigInt(bytes.length), M);
     for (let i = 0; i < end; i += 8) {
-      timesM(view.getUint32(i + 4, true), view.getUint32(i, true));          // k *= M
-      timesM(product.high, (product.low ^ (product.high >>> 15)) >>> 0);      // k ^= k >> 47; k *= M
-      timesM((high ^ product.high) >>> 0, (low ^ product.low) >>> 0);         // h ^= k; h *= M
-      high = product.high;
-      low = product.low;
+      hash = times(hash ^ times(shifted(times(view.getBigUint64(i, true), M)), M), M);
     }
-    if (length & 7) {
-      for (let i = end; i < length; i++) {
-        const shift = 8 * (i - end);
-        if (shift < 32) low ^= bytes[i] << shift;
-        else high ^= bytes[i] << (shift - 32);
-      }
-      timesM(high >>> 0, low >>> 0);
-      high = product.high;
-      low = product.low;
+    if (end < bytes.length) {
+      let rest = 0n;
+      for (let i = bytes.length - 1; i >= end; i--) rest = rest * 256n + BigInt(bytes[i]);
+      hash = times(hash ^ rest, M);
     }
-    timesM(high, (low ^ (high >>> 15)) >>> 0);
-    return { high: product.high, low: (product.low ^ (product.high >>> 15)) >>> 0 };
+    return shifted(times(shifted(hash), M));
   }
 
   /* ---------- a documentation site's list of names ---------- */
@@ -242,5 +231,5 @@
     return index;
   }
 
-  Object.assign(Parser, { addBuildNames, readTrace, lakeHash, buildExtIndex });
+  Object.assign(Parser, { isReadableIlean, addBuildNames, readTrace, lakeHash, buildExtIndex });
 })();

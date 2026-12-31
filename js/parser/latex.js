@@ -1,9 +1,10 @@
 /* LeanBrowse reader, step 3: the blueprint's LaTeX files.
  *
- * Only what the outline needs is read: the title page in web.tex (readTitlePage), and the headings in
- * content.tex with what stands under them (readHeadings): prose, and the lines that say where the results go.
- * The prose stays LaTeX, which js/text.js turns into HTML, with the project's own macros (readMacros). And
- * the statements written in LaTeX only are counted (countLatexOnly): they are not drawn.
+ * Only what the outline needs is read: the title page in web.tex (readTitlePage), and the headings in content.tex,
+ * or in the document of web.tex if there is no content.tex, with what stands under them (readHeadings): prose,
+ * and the lines that say where the results go. The prose stays LaTeX, which js/text.js turns into HTML, with the
+ * project's own macros (readMacros). And the statements written in LaTeX only are counted (countLatexOnly): they
+ * are not drawn.
  *
  * Needs: lean-text.js.
  */
@@ -12,7 +13,9 @@
   const Parser = window.LeanBrowseParser = window.LeanBrowseParser || {};
   const { withoutGuillemets } = Parser;
 
-  const withoutTexComments = tex => tex.replace(/(^|[^\\])%.*$/gm, '$1');
+  // \% is a sign, but the % after the \\ of a line break starts a comment; in the address of a link, % is part of it.
+  // tools/cache.py does the same (blueprint_title).
+  const withoutTexComments = tex => tex.replace(/(\\(?:href|url)\s*\{[^{}\n]*\}|\\[^])|%.*/g, (_, kept) => kept || '');
 
   /**
    * `tex` without comments, and with each \input{name} and \include{name} replaced by the text of that file,

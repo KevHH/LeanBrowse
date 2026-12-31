@@ -2,6 +2,7 @@
 # so that the Actions page shows each browser's result apart: "Checks (Chromium)", the engine of Chrome and Edge;
 # "Checks (Firefox)"; and "Checks (WebKit, served)", Safari's engine, which needs the page served. A failure in one
 # browser does not stop the others.
+# The first job then runs the tools with Python 3.9, the oldest that the documents promise.
 # It fetches one small public project, builds no Lean project and needs no secrets. Each action is pinned to a
 # commit, with its version beside it: move a pin by hand, after reading what changed.
 name: Checks
@@ -17,8 +18,7 @@ permissions:
 jobs:
   checks:
     name: Checks (${{ matrix.label }})
-    # not ubuntu-latest: that became Ubuntu 26.04, for which Playwright 1.60 (the last for Python 3.9, see
-    # tools/requirements-dev.txt) cannot install the browsers' system libraries
+    # not ubuntu-latest, which moves by itself: it became Ubuntu 26.04 on its own
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -66,3 +66,22 @@ jobs:
           else
             python tools/check.py --browser "$BROWSER" --samples "$RUNNER_TEMP/cliquefree"
           fi
+      # The documents promise that the tools need Python 3.9 or newer; the checks themselves need a newer one, for
+      # Playwright. Last, and once, since it does not depend on the browser.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.browser == 'chromium'
+        with:
+          python-version: '3.9'
+      - name: Run the tools with Python 3.9
+        if: matrix.browser == 'chromium'
+        run: |
+          python -c 'import sys; print(sys.version); assert sys.version_info[:2] == (3, 9)'
+          python tools/cache.py tools/fixtures/compiled --out "$RUNNER_TEMP/copy"
+          python tools/website.py "$RUNNER_TEMP/map" tools/fixtures/compiled
+          python tools/release.py "$RUNNER_TEMP/release"
+          python tools/demo_website.py --help > /dev/null
+          python tools/serve.py tools/fixtures/compiled --no-browser --port 8001 > "$RUNNER_TEMP/served.log" 2>&1 &
+          curl -sf --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8001/index.html
+          token=$(sed -n 's/^Open .*token=//p' "$RUNNER_TEMP/served.log")
+          curl -sf -H "X-LeanBrowse-Token: $token" -o "$RUNNER_TEMP/project.json" http://127.0.0.1:8001/api/project
+          grep -q 'import Architect' "$RUNNER_TEMP/project.json"

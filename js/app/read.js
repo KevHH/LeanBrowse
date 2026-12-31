@@ -10,22 +10,32 @@
 (function () {
   'use strict';
   const app = window.LeanBrowse;
-  const { state, $, $$, plural, byRank, typeset, groupTitle, breadcrumbs, letterBadge, kindName, chip } = app;
+  const {
+    state, $, $$, plural, byRank, typeset, crossReference, groupTitle, breadcrumbs, letterBadge, kindName, chip,
+  } = app;
   const { esc, texTitle } = window.LBText;
 
   /* ---------- Contents ---------- */
   const rowOf = groupId => $(`#outline .o[data-g="${groupId}"]`);
 
+  /** The pages of Read at the top level: the chapters and, before them, the results that no chapter holds, if any. That
+   *  page has the id of the whole project, and the clusters that no chapter holds are part of it. */
+  function topPages() {
+    const { tree } = state.project, isCluster = ({ kind }) => kind === 'cluster';
+    if (!state.graph.direct(tree).length) return tree.children;
+    const body = tree.body.filter(part => part.type !== 'group');
+    return [{ ...tree, title: 'Outside any chapter', children: tree.children.filter(isCluster), body },
+      ...tree.children.filter(child => !isCluster(child))];
+  }
+
   function renderOutline() {
-    $('#outline').innerHTML = state.project.tree.children.map(group => outlineRow(group, 0)).join('');
+    $('#outline').innerHTML = topPages().map(group => outlineRow(group, 0)).join('');
   }
 
   /** One group in Contents, with the groups inside it folded away. */
   function outlineRow(group, depth) {
-    const count = state.graph.nodesIn(group.id).length;
-    const hasProse = child => child.body.some(part => part.type === 'prose');
-    const inside = group.children.filter(child => state.graph.nodesIn(child.id).length || hasProse(child))
-      .map(child => outlineRow(child, depth + 1)).join('');
+    const count = (group.kind === 'root' ? state.graph.direct(state.project.tree) : state.graph.nodesIn(group.id)).length;
+    const inside = group.children.map(child => outlineRow(child, depth + 1)).join('');
     return `<div class="o${group.kind === 'cluster' ? ' cl' : ''}" data-g="${group.id}" ` +
       `style="--d:${depth};--c:${app.colourOfGroup(group.id)}">` +
       `<button class="orow"><span class="tw${inside ? '' : ' leaf'}"></span>` +
@@ -72,9 +82,11 @@
   /* ---------- Read ---------- */
   let cardsToFill = null;                        // watches which cards come near the screen
 
-  /** Show the group state.readGroup, or the first chapter. */
+  /** Show the group state.readGroup, or the first chapter; without chapters, the results outside any. */
   function renderRead() {
-    const group = state.graph.groups.get(state.readGroup) || state.project.tree.children[0];
+    const pages = topPages(), chosen = state.graph.groups.get(state.readGroup);
+    const start = chosen ? pages[0] : pages.find(({ kind }) => kind !== 'root') || pages[0];
+    const group = chosen && chosen.kind !== 'root' ? chosen : start;
     state.readGroup = group.id;
     const around = state.graph.groupPath(group.id).slice(1, -1).map(id => state.graph.groups.get(id));
     $('#read-body').innerHTML = (around.length ? breadcrumbs(around) : '') + section(group, 1) + pager(group);
@@ -93,9 +105,11 @@
     markOutline();
   }
 
-  /** The colours changed: give every result its new one, and leave the place on the page as it is. */
-  function recolourRead() {
-    for (const element of $$('#read-body [data-n][style]')) {
+  /** The colours changed: give Contents, and every result here and in To check, the new ones, and leave the place
+   *  on the page as it is. */
+  function recolour() {
+    for (const row of $$('#outline .o')) row.style.setProperty('--c', app.colourOfGroup(row.dataset.g));
+    for (const element of $$(':is(#read-body, #check-body) [data-n][style]')) {
       element.style.setProperty('--c', app.colourOfResult(+element.dataset.n));
     }
   }
@@ -137,14 +151,15 @@
     return html;
   }
 
-  /** The card of one result. fillCard() adds its text. */
+  /** The card of one result. fillCard() adds its text. A click on its header selects it, so a title there
+   *  has no link that leaves the page: only a cross-reference, to a result or a chapter. */
   function card(i) {
     const node = state.graph.nodes[i], group = state.graph.groups.get(node.group);
     let heading = `<span class="d-kind k-${esc(node.kind)}">${letterBadge(node)}${esc(kindName(node))}</span>` +
-      `<b>${typeset(node.title)}</b><code>${esc(node.name)}</code>`;
+      `<b>${texTitle(node.title, crossReference)}</b><code>${esc(node.name)}</code>`;
     if (group.kind === 'cluster') {
       heading += '<span class="pill" title="Custom cluster this result is drawn in on the map">' +
-        `${typeset(group.title)}</span>`;
+        `${texTitle(group.title, crossReference)}</span>`;
     }
     return `<article class="rc" id="rc-${i}" data-n="${i}" style="--c:${app.colourOfResult(i)}">` +
       `<header>${heading}</header><div class="rc-body"></div></article>`;
@@ -171,7 +186,10 @@
 
   /** Links to the groups before and after this one. */
   function pager(group) {
-    const siblings = state.graph.groups.get(state.graph.parent.get(group.id)).children, k = siblings.indexOf(group);
+    const around = state.graph.groups.get(state.graph.parent.get(group.id)), { tree } = state.project;
+    const siblings = around && around !== tree ? around.children : topPages();
+    const k = siblings.findIndex(({ id }) => id === group.id);
+    if (k < 0) return '';                        // a cluster outside any chapter: part of another page
     const link = (other, cls, text) => {
       if (!other) return '<span></span>';
       return `<a data-g="${other.id}" class="${cls}"><small>${text}</small>${groupTitle(other)}</a>`;
@@ -182,9 +200,9 @@
 
   /** Show one result in Read, in the chapter or section it belongs to. */
   function readTo(i) {
-    const around = state.graph.groupPath(state.graph.nodes[i].group);
-    if (!state.readGroup || !around.includes(state.readGroup)) {
-      const sections = around.filter(id => state.graph.groups.get(id).kind !== 'cluster');
+    if (!$('#rc-' + i)) {
+      const sections = state.graph.groupPath(state.graph.nodes[i].group)
+        .filter(id => state.graph.groups.get(id).kind !== 'cluster');
       state.readGroup = sections[Math.min(2, sections.length - 1)];
       renderRead();
     }
@@ -200,6 +218,6 @@
 
   Object.assign(app, {
     renderOutline, markOutline, markGroup, unfoldRow, toggleRow,
-    renderRead, recolourRead, readTo,
+    renderRead, recolour, readTo, fillCard,
   });
 })();

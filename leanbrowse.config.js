@@ -12,7 +12,7 @@
  *     → this file
  *     → the built-in default (js/config.js)
  *
- * The values below are the built-in defaults, so deleting a line, or this whole file, changes nothing.
+ * The values below are the built-in defaults, so deleting a line changes nothing.
  * A setting with a mistake is ignored and listed on the page's start panel. A mistake in the JavaScript itself,
  * such as a missing comma, makes the page ignore this whole file, with no note on the page.
  */
@@ -46,7 +46,7 @@ window.LEANBROWSE_CONFIG = {
 
   // How a project looks when it opens.
   view: {
-    start: 'map',            // map | focus | read. A link that names a view wins.
+    start: 'map',            // map | focus | read | check (To check). A link that names a view wins.
     detail: 'all',           // main | all | supporting: how many results are drawn
     simplifyLinks: false,    // true hides the links that a chain of other links implies
     colorBy: 'chapter',      // chapter | section | kind | progress

@@ -1,0 +1,12 @@
+\begin{theorem}
+\uses{def-nat-add,MyNat}
+\label{lem-succ-succ-add}
+\lean{MyNat.succ_succ_add}
+% at /path/to/module-build/Example/Internals.lean:13.0-18.25
+\leanok
+$(a + 2) + b = (a + b) + 2$, by \cref{MyNat.succ_add} twice.
+\end{theorem}
+\begin{proof}
+\uses{_private.Example.MyNat.0.MyNat.succ_add}
+\leanok
+\end{proof}

@@ -24,6 +24,22 @@ test('the editor knows where each editable piece of text is: tag fields, post-ho
   assert.equal(at(C.fields.statement), ' Post hoc. ');
 });
 
+test('the editor knows an instance without a name by its namespace and header, not by its line', () => {
+  const instance = (type, body) => `@[blueprint]\ninstance : Inhabited ${type} := ${body}\n`;
+  const keys = text => P.parseProject([lean('A.lean', text)]).nodes.map(node => node.edit.key);
+  const foo = instance('Foo', '⟨.a⟩'), bar = instance('Bar', '⟨.a⟩');
+  assert.deepEqual(keys('-- a line\n' + bar + instance('Foo', '⟨.b⟩')), keys(bar + foo), 'whatever its line and its body');
+  const others = [foo, bar, 'namespace N\n' + foo + 'end N\n', foo.replace('instance', 'instance (priority := low)'),
+    foo.replace('Inhabited Foo', 'InhabitedFoo'), instance('(Has "a b")', '⟨.a⟩'), instance('(Has "a  b")', '⟨.a⟩')].map(text => keys(text)[0]);
+  assert.equal(new Set(others.concat(keys(foo + foo))).size, 9, 'its class, its namespace, its priority, the spaces in a string, and its number');
+  const spaced = foo.replace('instance : Inhabited Foo', 'instance  :\n    Inhabited ( Foo )');
+  assert.deepEqual(keys(foo + spaced.replace('( Foo )', '  Foo')), keys(foo + foo), 'other spaces make no other header');
+  const [labelled] = keys(foo.replace('@[blueprint]', '@[blueprint "i"]'));
+  assert.equal(labelled, keys('\n' + bar.replace('@[blueprint]', '@[blueprint "i"]'))[0], 'a label stays');
+  const same = keys(foo + others.map((key, k) => `@[blueprint ${JSON.stringify(key)}]\ndef d${k} : Nat := 1\n`).join(''));
+  assert.equal(new Set(same).size, same.length, 'and no label is taken for one');
+});
+
 const E = window.LBEdit;
 
 const editFixture = () => [
@@ -75,6 +91,7 @@ test('editor: text that would break the file, and proof text from doc comments, 
   assert.match(why('lem:c', { proof: 'new' }), /doc comments inside the proof/);
   assert.match(why('lem:a', { hints: { size: 'enormous' } }), /size/);
   assert.match(why('lem:a', { hints: { cluster: 'a{b' } }), /\{/);
+  assert.match(why('lem:a', { hints: { cluster: 'two\nlines' } }), /one line/);
   let msg = null; try { E.apply(map, [{ file: 'A.lean', start: 3, end: 9, text: 'x' }, { file: 'A.lean', start: 5, end: 6, text: 'y' }]); } catch (e) { msg = e.message; }
   assert.match(msg || '', /same text/);
 });
@@ -118,4 +135,15 @@ test('editor: a new docstring or hint goes after `open … in`, and an indented 
   assert.equal(edited('open Nat in\n' + result, { hints: { size: 'large' } }), 'open Nat in\n-- leanbrowse: size = large\n' + result);
   assert.equal(edited('namespace N\n  @[blueprint]\n  theorem x : True := trivial\nend N\n', { hints: { size: 'large' } }),
     'namespace N\n-- leanbrowse: size = large\n  @[blueprint]\n  theorem x : True := trivial\nend N\n');
+});
+
+test('editor: a string in quotes is shown as the reader reads it, \\n, \\t and \\\' too, and written back unchanged in meaning', () => {
+  const inFile = String.raw`One\nand \'two\'\t\"three\" \\ \x41`;
+  const source = `import Architect\n@[blueprint "a" (statement := "${inFile}")]\ntheorem a : True := trivial\n`;
+  const read = text => P.parseProject([lean('A.lean', text)]).nodes[0];
+  assert.equal(E.unquote(inFile), read(source).statement);
+  const files = new Map([['A.lean', source]]);
+  const changed = E.apply(files, E.regions(read(source), { statement: E.unquote(inFile) + ' four' }, files)).get('A.lean');
+  assert.equal(read(changed).statement, read(source).statement + ' four');
+  assert.ok(changed.includes(String.raw`"One\nand 'two'`), 'on one line, as it was');
 });

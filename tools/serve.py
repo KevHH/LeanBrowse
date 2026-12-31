@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""Serve LeanBrowse and one project folder on this computer; with --allow-edit, let the page edit it.
+"""Serve LeanBrowse and project folders on this computer; with --allow-edit, let the page edit them.
 
-    python3 tools/serve.py ../My-Project [--allow-edit] [--port 8000] [--linked-build] [--no-browser]
+    python3 tools/serve.py ../My-Project [../Another …] [--allow-edit] [--port 8000] [--linked-build] [--no-browser]
 
 For anyone who uses LeanBrowse; optional, and the only way to edit a project from the page. It prints an
 address such as http://127.0.0.1:8000/?token=… and opens it. The page reads the project from this server,
-fresh from disk each time, so there is no cache step and nothing is stale.
+fresh from disk each time, so there is no cache step and nothing is stale. Several folders are all in the page's
+project menu, each read when it is opened.
 
 Standard library only, and tools/cache.py for which files to read. It runs nothing: no lake, no shell
 commands. The rules it keeps:
 
 - It listens on 127.0.0.1 only, so other computers cannot reach it.
 - The project's files are given only to a request carrying the random token from the printed address,
-  so other people's pages, and other users of this computer, cannot read them. LeanBrowse's own files
+  so other people's pages, and other users of this computer, cannot read them. But on Linux, opening the browser can
+  show them the address, among the programs that run: on a shared computer, use --no-browser. LeanBrowse's own files
   are served to anyone who reaches the port, but never data/ (your cached copies), and no HTML page but
   index.html and, in a release's download, the docs.html beside it, with the files it links to (CONTRIBUTING.md
-  and the example's files) and README.md as text. A project's own files are never served as files: the page
+  and the example's files) as text. A project's own files are never served as files: the page
   gets them as JSON. A connection that sends nothing is closed after a while.
 - Every request must name this server in its Host header, and a request that says where it comes
   from (Origin) must come from this server: this blocks websites that point a name of their own at
@@ -25,7 +27,7 @@ commands. The rules it keeps:
   project that it hands out anyway, and a .lake folder that is a link only with --linked-build, for projects you
   trust. Nothing in .lake can be edited, whatever the project's settings say: it holds other projects.
 - Without --allow-edit it writes nothing. With it, it accepts one kind of write, a list of edits
-  {path, expected, text}, one for each file: `expected` is the file's text as the page read it, and `text`
+  {path, expected, text}, one for each file, for one of the projects: `expected` is the file's text as the page read it, and `text`
   replaces it. Each path must be a .lean file this server handed out; if it is a symbolic link, the file it
   leads to must be one too, and that file is changed. The file must still begin with `expected` (text added at
   its end since then is kept). All
@@ -39,6 +41,7 @@ request rules (Handler.refusal), and the command.
 """
 import argparse
 import codecs
+import hashlib
 import hmac
 import http.server
 import json
@@ -46,7 +49,6 @@ import os
 import secrets
 import stat
 import sys
-import tempfile
 import threading
 import urllib.parse
 import webbrowser
@@ -61,10 +63,9 @@ import cache  # noqa: E402  (tools/cache.py: the same files the page and the cac
 # page's links lead: docs/ may hold pages of the author's own.
 FILES = ('index.html', 'docs.html', 'leanbrowse.config.js')
 FOLDERS = ('css/', 'js/', 'vendor/', 'examples/cached/', 'docs/')
-# What docs.html links to beyond those, and README.md, which it does not link to: served, as text, only where a
-# docs.html lies beside index.html, that is in a release's download. These are LeanBrowse's own files, never a
-# project's.
-WITH_DOCS = ('README.md', 'CONTRIBUTING.md')
+# What docs.html links to beyond those: served, as text, only where a docs.html lies beside index.html, that is in a
+# release's download. These are LeanBrowse's own files, never a project's.
+WITH_DOCS = ('CONTRIBUTING.md',)
 WITH_DOCS_FOLDERS = ('examples/first-project/',)
 TYPES = {
     '.html': 'text/html; charset=utf-8',
@@ -83,10 +84,50 @@ MAX_BODY = 8 * 1024 * 1024
 
 def is_served(path):
     """Whether one of LeanBrowse's own files, as a path inside LeanBrowse with /, may be served."""
-    if path in FILES or (path.startswith(FOLDERS) and not path.endswith('.html')):
+    is_page = path.lower().endswith('.html')              # macOS and Windows open codebase.HTML as codebase.html
+    if path in FILES or (path.startswith(FOLDERS) and not is_page):
         return True
-    linked_from_docs = path in WITH_DOCS or (path.startswith(WITH_DOCS_FOLDERS) and not path.endswith('.html'))
+    linked_from_docs = path in WITH_DOCS or (path.startswith(WITH_DOCS_FOLDERS) and not is_page)
     return linked_from_docs and os.path.isfile(os.path.join(ROOT, 'docs.html'))
+
+
+def described(folders):
+    """The projects in `folders`, as the page lists them: {id: {'path', 'title', 'folder'}}, in that order. A project
+    alone is 'served'; several have the names that tools/cache.py would give their copies, each made different from
+    the others and from the names the page keeps for itself. SystemExit if one of them is no project for LeanBrowse."""
+    projects = {}
+    for folder in map(os.path.abspath, folders):
+        if not os.path.isdir(folder):
+            raise SystemExit('%s is not a folder' % cache.printable(folder))
+        files = read_project(folder)['files']
+        reason = cache.why_refused(files)
+        if reason:
+            raise SystemExit('%s is not served: %s. LeanBrowse draws LeanArchitect blueprints only.'
+                             % (cache.printable(folder), cache.printable(reason)))
+        name = os.path.basename(folder)
+        first = key = 'served' if len(folders) == 1 else cache.default_key(name) or 'project'
+        number = 1
+        while key in projects or (key in ('served', 'local') and len(folders) > 1):
+            number += 1
+            key = '%s-%d' % (first, number)
+        title = cache.blueprint_title(files, cache.read_settings(folder)[0]['web'])
+        projects[key] = {'path': folder, 'title': title or name, 'folder': name}
+    return projects
+
+
+def stamp_of(project, linked_build=False):
+    """A text that changes when a file the page reads does: made from the files' names, times and sizes, and the
+    project's own settings, without reading the other files."""
+    seen = []
+
+    def note(path, file, budget):
+        info = os.stat(file)
+        seen.append((path, info.st_mtime_ns, info.st_size))
+        return '', 0
+
+    paths, skip, own, _ = cache.read_settings(project)
+    cache.collect(project, paths, skip, linked_build, note)
+    return hashlib.sha256(repr((own, seen)).encode('utf-8', 'surrogatepass')).hexdigest()
 
 
 def read_project(project, linked_build=False):
@@ -104,7 +145,7 @@ def read_project(project, linked_build=False):
 class WriteFailed(Exception):
     """Writing a file failed after the edits were checked; `written` are the paths written before it."""
     def __init__(self, path, written, error):
-        super().__init__('%s could not be written: %s' % (path, error.strerror or error))
+        super().__init__('%s could not be written: %s' % (path, getattr(error, 'strerror', None) or error))
         self.written = written
 
 
@@ -164,20 +205,6 @@ def edited_bytes(file, edit):
     return mark + new_text.encode('utf-8')
 
 
-def replace_file(file, content):
-    """Write a temporary file beside `file` and move it into place, so that no file is ever half written."""
-    handle, temporary = tempfile.mkstemp(dir=os.path.dirname(file), prefix='.leanbrowse-', suffix='.tmp')
-    try:
-        with os.fdopen(handle, 'wb') as f:
-            f.write(content)
-        os.chmod(temporary, os.stat(file).st_mode & 0o777)      # not setuid, setgid or sticky
-        os.replace(temporary, file)
-    except BaseException:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-        raise
-
-
 def apply_edits(project, handed_out, edits):
     """Check every edit, then write. Returns the paths written. Raises Refused before writing anything."""
     if not isinstance(edits, list) or not edits:
@@ -185,12 +212,16 @@ def apply_edits(project, handed_out, edits):
     files = [file_to_edit(project, handed_out, edit) for edit in edits]
     if len(set(files)) < len(files):
         raise Refused('two edits change the same file')
-    contents = [edited_bytes(file, edit) for file, edit in zip(files, edits)]
+    for file, edit in zip(files, edits):
+        edited_bytes(file, edit)
     written = []
-    for file, content, edit in zip(files, contents, edits):
-        try:
-            replace_file(file, content)
-        except OSError as error:
+    for file, edit in zip(files, edits):
+        try:                                     # both again: someone may have saved it since, or put a link in its place
+            if file_to_edit(project, handed_out, edit) != file:
+                raise Refused('it is now a symbolic link to another file', edit['path'])
+            content = edited_bytes(file, edit)
+            cache.replace_file(file, content, os.stat(file).st_mode & 0o777)      # not setuid, setgid or sticky
+        except (OSError, Refused) as error:
             raise WriteFailed(edit['path'], written, error)
         written.append(edit['path'])
     return written
@@ -199,21 +230,22 @@ def apply_edits(project, handed_out, edits):
 # ---------------------------------------------------------------- the server
 
 class Server(http.server.ThreadingHTTPServer):
-    """Serves one project to the holder of one token. Port 0 picks a free port."""
+    """Serves `projects`, as described() gives them, to the holder of one token. Port 0 picks a free port."""
 
     # the page asks for its forty or so files at once; Python's default line of 5 waiting connections refuses some of
     # them when this computer is slow to take them, and the page then lacks a script
     request_queue_size = 64
 
-    def __init__(self, project, allow_edit, port, linked_build=False):
+    def __init__(self, projects, allow_edit, port, linked_build=False):
         super().__init__(('127.0.0.1', port), Handler)
-        self.project = project
+        self.projects = projects
         self.allow_edit = allow_edit
         self.linked_build = linked_build
         self.token = secrets.token_urlsafe(24)
         self.own_names = {'127.0.0.1:%d' % self.server_port, 'localhost:%d' % self.server_port}
-        self.handed_out = set()                    # the .lean files the page was given: only these can be edited
-        self.lock = threading.Lock()               # held while that set changes, and while files are written
+        # for each project, the .lean files of it that the page was given: only these can be edited
+        self.handed_out = {key: set() for key in projects}
+        self.lock = threading.Lock()               # held while one of those sets changes, and while files are written
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -226,13 +258,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        path = urllib.parse.urlsplit(self.path).path
+        path, query = urllib.parse.urlsplit(self.path)[2:4]
         is_api = path.startswith('/api/')
         refusal = self.refusal(needs_token=is_api)
         if refusal:
             self.send(403, {'error': refusal})
-        elif path == '/api/project':
-            self.send_project()
+        elif path == '/api/projects':
+            self.send(200, [{'id': key, 'title': about['title'], 'folder': about['folder']}
+                            for key, about in self.server.projects.items()])
+        elif path in ('/api/project', '/api/stamp'):
+            key = self.known_project(urllib.parse.parse_qs(query).get('id', [None])[0])
+            if key is None:
+                self.send(404, {'error': 'no such project is served'})
+            else:
+                self.send_project(key, only_stamp=path == '/api/stamp')
         elif is_api:
             self.send(404, {'error': 'unknown'})
         else:
@@ -250,10 +289,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.receive_edits()
 
-    def do_PUT(self):
-        self.send(405, {'error': 'not allowed'})
-
-    do_DELETE = do_PATCH = do_PUT
+    def known_project(self, key):
+        """`key` if it names a project served here; None names the only one, where there is one. Else None."""
+        projects = self.server.projects
+        if key is None and len(projects) == 1:
+            return next(iter(projects))
+        return key if isinstance(key, str) and key in projects else None
 
     def refusal(self, needs_token):
         """Why this request is refused, or None. The reasons for these rules are in the header above."""
@@ -281,17 +322,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def send_project(self):
-        # read under the lock, so that an older request that ends later cannot hand out an older set of files
-        with self.server.lock:
-            try:
-                project = read_project(self.server.project, self.server.linked_build)
-            except cache.TooLarge as too_large:       # past one of cache.py's limits: say which, keep serving
-                return self.send(413, {'error': str(too_large)})
-            self.server.handed_out = {f['path'] for f in project['files']
-                                      if f['path'].endswith('.lean') and '.lake' not in f['path'].split('/')}
-        project['editable'] = self.server.allow_edit
-        self.send(200, project)
+    def send_project(self, key, only_stamp):
+        """The project `key` as the page reads it, with its stamp (see stamp_of); or that stamp alone, by which the
+        page knows whether a file has changed since."""
+        folder, linked_build = self.server.projects[key]['path'], self.server.linked_build
+        try:
+            if only_stamp:
+                return self.send(200, {'stamp': stamp_of(folder, linked_build)})
+            # read under the lock, so that an older request that ends later cannot hand out an older set of files
+            with self.server.lock:
+                stamp = stamp_of(folder, linked_build)       # first: a change while the files are read shows later
+                project = read_project(folder, linked_build)
+                self.server.handed_out[key] = {f['path'] for f in project['files']
+                                               if f['path'].endswith('.lean') and '.lake' not in f['path'].split('/')}
+        except cache.WentAway:                        # as while Lake builds
+            return self.send(503, {'error': 'a file went away while the project was read. Try again in a moment'})
+        except cache.NotRead as why:                  # past one of cache.py's limits, or a locked file: say which
+            return self.send(413, {'error': str(why)})
+        self.send(200, dict(project, stamp=stamp, editable=self.server.allow_edit))
 
     def send_own_file(self, url_path):
         """One of LeanBrowse's own files: only those that is_served() allows (FILES, FOLDERS, and beside a docs.html
@@ -316,9 +364,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if length <= 0 or length > MAX_BODY:
                 return self.send(413, {'error': 'no body, or too large'})
             body = json.loads(self.rfile.read(length).decode('utf-8'))
-            edits = body.get('edits') if isinstance(body, dict) else None
+            body = body if isinstance(body, dict) else {}
+            key = self.known_project(body.get('project'))
+            if key is None:
+                raise Refused('the edits name no project that is served')
             with self.server.lock:
-                written = apply_edits(self.server.project, self.server.handed_out, edits)
+                written = apply_edits(self.server.projects[key]['path'], self.server.handed_out[key], body.get('edits'))
         except Refused as refused:
             self.send(409, {'error': str(refused), 'path': refused.path})
         except WriteFailed as failed:
@@ -333,25 +384,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def main(argv=None):
     options = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    options.add_argument('project', help='the project folder, e.g. ../My-Project')
+    options.add_argument('projects', nargs='+', metavar='project',
+                         help='a project folder, e.g. ../My-Project; several are all in the project menu')
     options.add_argument('--allow-edit', action='store_true', help='let the page write edits to the .lean files')
     options.add_argument('--port', type=int, default=8000, help='0 picks a free port')
     options.add_argument('--linked-build', action='store_true',
                          help='also read a .lake folder that is a symbolic link, as in some git worktrees; '
                               'only for projects you trust')
-    options.add_argument('--no-browser', action='store_true', help='print the address but do not open it')
-    args = options.parse_args(argv)
-    project = os.path.abspath(args.project)
-    if not os.path.isdir(project):
-        raise SystemExit('%s is not a folder' % project)
-    reason = cache.why_refused(read_project(project)['files'])
-    if reason:
-        raise SystemExit('%s is not served: %s. LeanBrowse draws LeanArchitect blueprints only.' % (project, reason))
+    options.add_argument('--no-browser', action='store_true', help='print the address but do not open it, as on a '
+                         'computer shared with others, who on Linux could see the address as it is opened')
+    args = options.parse_intermixed_args(argv)        # folders before and after the options
+    projects = described(args.projects)
 
-    server = Server(project, args.allow_edit, args.port, args.linked_build)
+    server = Server(projects, args.allow_edit, args.port, args.linked_build)
     url = 'http://127.0.0.1:%d/?token=%s' % (server.server_port, server.token)
-    how = 'for editing: the page may write to its .lean files' if args.allow_edit else 'read-only'
-    print('Serving %s %s.' % (project, how))
+    how = 'for editing: the page may write to %s .lean files' if args.allow_edit else 'read-only'
+    if args.allow_edit:
+        how %= 'its' if len(projects) == 1 else 'their'
+    print('Serving %s %s.' % (', '.join(cache.printable(about['path']) for about in projects.values()), how))
     print('Open %s' % url)
     print('Press Ctrl+C to stop.', flush=True)
     if not args.no_browser:
@@ -365,4 +415,5 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(errors='backslashreplace')      # a title that the output cannot show stops nothing
     main()

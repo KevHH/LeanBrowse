@@ -1,7 +1,8 @@
 /* LeanBrowse text: from a project's text to HTML.
  *
  *   tex(source, ref, withLinks, oneLine)  blueprint LaTeX. Formulas are drawn by KaTeX, with the macros of useMacros()
- *   texTitle(source)           the same for a name or a title, without links and on one line
+ *   texTitle(source, ref)      the same for a name or a title, on one line and without links; with `ref`, a cross-reference
+ *                              is still one
  *   lean(source, results, libraries)  Lean code in colours, with links to results and library pages
  *   esc(text)                  any other text
  *   useMacros(macros)          the project's own LaTeX macros, for tex() and texTitle()
@@ -31,8 +32,8 @@
   // What becomes HTML on its own: links, formulas, references to other results, verbatim text and diagrams. A
   // formula ends before the next one that starts in the same way, so that many unfinished ones do not take long.
   const PIECE = anyOf([
-    /\\href\{(?<address>[^{}]*)\}\{(?<linkText>(?:[^{}]|\{[^{}]*\})*)\}/,          // the text may hold {…}
-    /\\url\{(?<url>[^{}]*)\}/,
+    /\\href\s*\{(?<address>[^{}]*)\}\s*\{(?<linkText>(?:[^{}]|\{[^{}]*\})*)\}/,          // the text may hold {…}
+    /\\url\s*\{(?<url>[^{}]*)\}/,
     /(?<!\\)\\\[(?<brackets>(?:(?!(?<!\\)\\\[)[\s\S])*?)\\\]/,
     /\$\$(?<dollars>[\s\S]*?)\$\$/,
     /(?<!\\)\\\((?<parentheses>(?:(?!(?<!\\)\\\()[\s\S])*?)\\\)/,
@@ -45,8 +46,8 @@
 
   /**
    * Blueprint LaTeX as HTML. `ref(label, withKind)` gives the HTML for a cross-reference. Without `withLinks`,
-   * nothing becomes a link: \href shows its text, \url its address, and a cross-reference its label. With
-   * `oneLine`, a line break (\\) is a space.
+   * no address becomes a link: \href shows its text and \url its address. Without `ref`, a cross-reference shows its
+   * label. With `oneLine`, a line break (\\) is a space, and there is no list.
    *
    * Pieces that become HTML on their own come out first, and a mark keeps the place of each. The prose that
    * is left becomes HTML without any attributes, and only then do the pieces go back in: so they always stand
@@ -55,7 +56,7 @@
   function tex(source, ref, withLinks = true, oneLine = false) {
     const pieces = [];
     const marked = (source || '').replace(/[\u0001\u0002]/g, '').replace(PIECE, (...match) => {
-      const html = pieceToHtml(match[match.length - 1], ref, withLinks);
+      const html = pieceToHtml(match[match.length - 1], ref, withLinks, oneLine);
       if (html === null) return match[0];
       pieces.push(html);
       return '\u0001' + (pieces.length - 1) + '\u0002';
@@ -64,11 +65,11 @@
   }
 
   /** The HTML for a match of PIECE, or null if it is to stay text. */
-  function pieceToHtml(piece, ref, withLinks) {
-    if (piece.labels !== undefined) return reference(piece, withLinks ? ref : null);
+  function pieceToHtml(piece, ref, withLinks, oneLine) {
+    if (piece.labels !== undefined) return reference(piece, ref);
     if (piece.url !== undefined) return withLinks ? link(piece.url, esc) : esc(readAddress(piece.url));
     if (piece.address !== undefined) {
-      const linkText = () => tex(piece.linkText, ref, withLinks);
+      const linkText = () => tex(piece.linkText, null, false, oneLine);    // no link inside a link
       return withLinks ? link(piece.address, linkText) : linkText();
     }
     if (piece.verbatim !== undefined) return '<code>' + esc(piece.verbatim.trim()) + '</code>';
@@ -76,9 +77,10 @@
     return formula(piece);
   }
 
-  /** A name or a title, which stands in a box, a chip, a search item or a link: maths, but no link at all, and one
-   *  line, so a line break (\\) is a space. The top bar would grow a line for each. */
-  const texTitle = source => tex(source, null, false, true);
+  /** A name or a title, which stands in a box, a chip, a search item or a link: maths, but no link at all, or
+   *  only cross-references where `ref` is given, and one line, so a line break (\\) is a space. The top bar would grow a
+   *  line for each. */
+  const texTitle = (source, ref = null) => tex(source, ref, false, true);
 
   function reference({ space, command, labels }, ref) {
     const withKind = command !== 'ref' && command !== 'eqref';
@@ -128,6 +130,9 @@
   const MOST_GROWTH = 20;                          // a formula may grow to this many times its length,
   const SMALL_FORMULA = 200;                       // or to this many characters, whichever is more
   const MOST_EXPANSIONS = 1000;
+  const LARGEST_SIZE = 10;                         // em, of a size that a formula asks for: \rule{500em}{500em}
+  const LARGEST_MOVE = 100;                        // em, back or up, by one negative size in the formula as drawn
+  const LARGEST_SHIFT = 20;                        // em, to the side, by all its negative sizes together
 
   let projectMacros = {};                          // what KaTeX gets: { '\\name': expansion }
   let macroSizes = new Map();                      // '\\name' → its size, as measure() gives it
@@ -302,16 +307,33 @@
   function drawMaths(source, displayMode) {
     const options = {
       displayMode, throwOnError: false, strict: 'ignore', trust: false, maxExpand: MOST_EXPANSIONS,
+      maxSize: LARGEST_SIZE,
       macros: Object.assign({}, projectMacros),    // a copy: a formula that says \gdef must not change the next
     };
     try {
-      return window.katex.renderToString(source, options);
+      const html = window.katex.renderToString(source, options);
+      return staysClose(html) ? html : asSource(source);
     } catch (e) {
       return asSource(source);
     }
   }
 
-  const ACCENTS = { '^': '̂', "'": '́', '`': '̀', '"': '̈', '~': '̃', c: '̧', v: '̌' };
+  /** Whether no negative size moves a part of a formula by more than LARGEST_MOVE, and all those to the side by no more
+   *  than LARGEST_SHIFT together. KaTeX's own limit, maxSize, holds for positive sizes only: it lets
+   *  \raisebox{-900em}{x} through. A space of the formula is a margin at the right; a negative one at the left is KaTeX's
+   *  own, which sets an index closer to its letter. */
+  function staysClose(html) {
+    let shift = 0;
+    for (const [, style] of html.matchAll(/\sstyle="([^"]*)"/g)) {
+      for (const [, side, size] of style.matchAll(/(margin(?:-right)?:)?-(\d*\.?\d+(?:e\+\d+)?)em/g)) {
+        if (size > LARGEST_MOVE) return false;
+        if (side) shift += +size;
+      }
+    }
+    return +shift.toFixed(4) <= LARGEST_SHIFT;                   // KaTeX writes four decimals
+  }
+
+  const ACCENTS = { '^': '̂', "'": '́', '`': '̀', '"': '̈', '~': '̃', c: '̧', v: '̌', H: '̋' };
 
   const accented = (_, accent, inBraces, letter) => ((inBraces || letter) + ACCENTS[accent]).normalize('NFC');
 
@@ -323,7 +345,7 @@
   // line break never starts a command: line\\-1 is a line break and -1.
   const PROSE = [
     [/\\\\/g, '<br>'],
-    [/\\([\^'`"~]|[cv](?=[ {])) *(?:\{([A-Za-z])\}|([A-Za-z]))/g, accented],
+    [/\\([\^'`"~]|[cvH](?=[ {])) *(?:\{([A-Za-z])\}|([A-Za-z]))/g, accented],
     [/\\cite[pt]?\*?(?:\[([^\][]*)\])?\{([^{}]*)\}/g, citation],
     [/\\(?:emph|textit|textsl)\{([^{}]*)\}/g, '<em>$1</em>'],
     [/\\textbf\{([^{}]*)\}/g, '<strong>$1</strong>'],
@@ -353,10 +375,14 @@
     [/~/g, '\u00a0'],                             // a space where the line does not break
   ];
 
+  // What a name or a title, on one line, has as a space: a line break, and what makes a list, whose items would pass
+  // for those of the search.
+  const NOT_ON_ONE_LINE = /\\\\|\\(?:begin|end)\{(?:itemize|enumerate)\}|\\item\b\s*/g;
+
   /** Prose as HTML: what is left when the pieces are out. It has tags but no attributes. */
   function prose(source, oneLine) {
     let html = escText(source);
-    if (oneLine) html = html.replace(/\\\\/g, ' ');
+    if (oneLine) html = html.replace(NOT_ON_ONE_LINE, ' ');
     for (const [command, replacement] of PROSE) html = html.replace(command, replacement);
     return html;
   }
@@ -364,14 +390,16 @@
   /* ---------- Lean ---------- */
 
   const KEYWORDS = new Set((
-    'theorem lemma def abbrev structure class instance inductive noncomputable private protected by fun λ ' +
+    'theorem lemma def abbrev structure class instance inductive noncomputable private protected public meta by fun λ ' +
     'have show from let calc match where with at in if then else do extends namespace section end open ' +
     'variable omit include set_option universe suffices').split(' '));
 
-  // the order matters: a comment can hold anything, and ℝ≥0 starts with ℝ
+  // the order matters: a comment can hold anything, and ℝ≥0 starts with ℝ. A comment or a string that never ends goes
+  // on to the end: looking for each one's end in vain would take long. '"' is a character, and a raw string has no
+  // escapes: neither starts a string (as OPENING in js/parser/lean-text.js)
   const TOKEN = anyOf([
-    /(?<comment>\/-[\s\S]*?-\/|--[^\n]*)/,
-    /(?<string>"(?:[^"\\]|\\.)*")/,
+    /(?<comment>\/-[\s\S]*?(?:-\/|$)|--[^\n]*)/,
+    /(?<string>'\\?"'|(?<![\p{L}\p{N}_'.])r(?<hashes>#*)"[^]*?(?:"\k<hashes>|$)|"(?:[^"\\]|\\[\s\S]?)*(?:"|$))/,
     /∀ᵐ|=ᵐ|ℝ≥0∞|ℝ≥0|∫⁻|⁻¹|∑'|:=|=>|\?_/,
     /(?<name>(?:«[^«»]+»|[\p{L}_][\p{L}\p{N}_'!?]*)(?:\.(?:«[^«»]+»|[\p{L}_][\p{L}\p{N}_'!?]*))*)/u,
     /(?<number>\d+(?:\.\d+)?)/,

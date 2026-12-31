@@ -16,6 +16,7 @@ test('views: hidden tiers are bridged; implied links are marked, and none is lef
   const g = toy();
   assert.deepEqual(g.tier, [1, 1, 2, 0, 1]);
   const all = g.view(2);
+  assert.equal(g.view(2), all, 'each view is made once');
   assert.deepEqual(all.out[3].sort(), [0, 2]);
   const std = g.view(1);
   assert.equal(std.mask[2], false);
@@ -27,6 +28,7 @@ test('views: hidden tiers are bridged; implied links are marked, and none is lef
 
 test('cone, between and reading order', () => {
   const g = toy(), v = g.view(2);
+  assert.deepEqual([...g.cone(v, 3, 'needs', 0).keys()], [3], 'no steps: the result alone');
   assert.deepEqual([...g.cone(v, 3, 'needs', 1).keys()], [3, 2, 0]);
   assert.deepEqual([...g.cone(v, 3, 'needs', Infinity).keys()].sort(), [0, 1, 2, 3]);
   assert.deepEqual([...g.cone(v, 1, 'usedBy', Infinity).keys()].sort(), [1, 2, 3, 4]);

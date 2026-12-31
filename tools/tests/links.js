@@ -2,6 +2,24 @@
  * results.js and links.js; js/graph.js). The helpers are in tools/tests.js. */
 'use strict';
 
+test('of a large library, only the files that a result can lead to are read, and the links are the same', () => {
+  const library = Array.from({ length: 300 }, (_, i) => lean(`Lib/M${i}.lean`,
+    (i ? `import Lib.M${i - 1}\n` : '') + `theorem step${i} : True := ${i ? 'step' + (i - 1) : 'base'}\n`));
+  const files = tail => [
+    lean('Base.lean', 'import Architect\n@[blueprint "base"]\ntheorem base : True := trivial\n'),
+    lean('Lib/M0.lean', 'import Base\ntheorem step0 : True := base\n'), ...library.slice(1),
+    lean('Top.lean', 'import Architect\nimport Lib.M4\n@[blueprint "top"]\ntheorem top : True := step4\n' + tail),
+  ];
+  const p = P.parseProject(files(''));
+  assert.deepEqual(uses(p, 'top'), ['base'], 'through five results without a tag, in five files');
+  assert.equal(p.stats.leanFiles, 302);
+  assert.equal(p.stats.declarations, 7, 'Base, Lib.M0 to Lib.M4 and Top are read');
+  const late = P.parseProject([...files('attribute [blueprint "third"] step3\n'),
+    lean('Hint.lean', 'import Lib.M9\n-- leanbrowse: chapter = Late\n')]);
+  assert.deepEqual([uses(late, 'top'), uses(late, 'third')], [['third'], ['base']], 'a tag given later counts too');
+  assert.equal(late.stats.declarations, 12, 'and what a file with a hint imports is read');
+});
+
 test('names resolve through namespaces, open, and only to declarations Lean could see', () => {
   const p = P.parseProject([
     lean('A.lean', `
@@ -32,6 +50,96 @@ theorem noImport : X.base = 1 := rfl
   assert.deepEqual(uses(p, 'viaOpen'), ['X.base']);
   assert.deepEqual(uses(p, 'early'), [], 'a later declaration in the same file is not a dependency');
   assert.deepEqual(uses(p, 'noImport'), [], 'a module that is not imported is not visible');
+});
+
+test('a protected declaration is found only by a name with a part of its namespace, as in Lean', () => {
+  const p = P.parseProject([lean('A.lean', `@[blueprint] theorem comm : 2 = 2 := rfl
+namespace N.M
+@[blueprint] protected theorem comm : 1 = 1 := comm
+@[blueprint] theorem short : 2 = 2 := comm
+@[blueprint] theorem dotted : 1 = 1 := M.comm
+end N.M
+open N.M
+@[blueprint] theorem opened : 2 = 2 := comm
+`)]);
+  assert.deepEqual(['N.M.comm', 'N.M.short', 'N.M.dotted', 'opened'].map(name => uses(p, name)),
+    [['comm'], ['comm'], ['N.M.comm'], ['comm']]);
+  assert.ok(!p.nodes[1].recursive, 'nor does it use itself by its short name');
+});
+
+test('`_root_.b` is the b at the root, and an attribute command takes a name with spaces in guillemets', () => {
+  const p = P.parseProject([lean('A.lean', `@[blueprint] def b := 1
+def «tag me now» : Nat := 1
+attribute [blueprint "now"] «tag me now»
+namespace N
+@[blueprint] def b := 2
+def h := _root_.b
+@[blueprint] def r := h
+@[blueprint] def s := «tag me now»
+end N
+`)]);
+  assert.deepEqual([uses(p, 'N.r'), uses(p, 'N.s')], [['b'], ['now']]);
+  assert.ok(!p.nodes.some(node => node.external), 'no result of a library is made up');
+});
+
+test('a private declaration is found in its own file, however many files have one of the same name', () => {
+  const files = Array.from({ length: 60 }, (_, k) =>
+    lean(`M${k}.lean`, `private def h := ${k}\n@[blueprint] def r${k} := h\n@[blueprint] private def tagged := ${k}\n@[blueprint] def s${k} := tagged\n`));
+  const p = P.parseProject(files);
+  assert.deepEqual(p.nodes.filter(n => /^r/.test(n.name) && n.usesUntagged !== 1).map(n => n.name), []);
+  assert.equal(p.edges.length, 60);
+});
+
+test('`open scoped` opens no names, as in Lean, on a line of its own or before `in`', () => {
+  const p = P.parseProject([lean('A.lean', `@[blueprint] theorem N.bar : 1 = 1 := rfl
+@[blueprint] theorem bar : 2 = 2 := rfl
+open scoped N in
+@[blueprint] theorem before : 2 = 2 := bar
+open scoped N
+@[blueprint] theorem after : 2 = 2 := bar
+open N
+@[blueprint] theorem opened : 1 = 1 := bar
+`)]);
+  assert.deepEqual(['before', 'after', 'opened'].map(name => uses(p, name)), [['bar'], ['bar'], ['N.bar']]);
+});
+
+test('`open N (a)` is read as `open N`, in the order of the commands, and also finds a protected N.a by its short name', () => {
+  const p = P.parseProject([lean('A.lean', `namespace N
+@[blueprint] protected theorem comm : 1 = 1 := rfl
+@[blueprint] protected theorem late : 1 = 1 := rfl
+@[blueprint] theorem «key fact» : True := by sorry
+@[blueprint] inductive Color where | red | blue
+@[blueprint] theorem A.x : True := trivial
+end N
+@[blueprint] theorem M.A.x : True := trivial
+@[blueprint] protected theorem M.comm : 2 = 2 := rfl
+open N (comm late) in
+@[blueprint] theorem before : 1 = 1 := comm
+section
+open N (comm late)
+open M
+@[blueprint] theorem after : 1 = 1 := comm
+attribute [blueprint "tagged"] late
+end
+section
+open N («key fact» Color.red A.x)
+open M
+@[blueprint] theorem quoted : True := «key fact»
+@[blueprint] def constructor := Color.red
+@[blueprint] theorem first : True := A.x
+end
+section
+@[blueprint] protected theorem M.N.late : 2 = 2 := rfl
+open M.N
+open N (late)
+@[blueprint] theorem other : 1 = 1 := late
+end
+open N
+@[blueprint] theorem whole : 1 = 1 := comm
+`)]);
+  assert.deepEqual(['before', 'after', 'quoted', 'constructor', 'first', 'whole', 'other'].map(name => uses(p, name)),
+    [['N.comm'], ['N.comm'], ['N.key fact'], ['N.Color'], ['N.A.x'], [], ['N.late']]);
+  assert.ok(!p.nodes.some(node => node.external), 'an attribute command finds such a name too');
 });
 
 test('module system: public, meta and all imports count as imports', () => {
@@ -111,6 +219,44 @@ test('a result whose own code uses itself is marked recursive; a type that names
   assert.deepEqual(p.nodes.map(n => [n.short, !!n.recursive]), [['loop', true], ['spin', true], ['half', true], ["le_self'", true], ['Tree', false], ['plain', false]]);
   assert.deepEqual(p.edges, [], 'and still no link from a result to itself');
   assert.deepEqual(p.nodes.map(n => n.unchecked || null), ['partial', 'unsafe', null, null, null, null], 'partial and unsafe results are marked as not checked by Lean');
+});
+
+test('the untagged declarations to check: those that results lead to and that are not proved, in the order of the files', () => {
+  const { untagged, nodes } = P.parseProject([lean('A.lean', `
+axiom choice : True
+private def one : Nat := 1
+def unused : Nat := 1
+theorem known : one = 1 := rfl
+partial def even : Nat → Nat := fun n => even one
+@[blueprint] theorem t : even 0 = 1 := by have := known; exact choice
+`), lean('B.lean', `import A
+/-- its doc -/
+@[simp] lemma late : True := by admit
+@[blueprint] theorem u : True := late
+`)]);
+  assert.deepEqual(untagged.map(d => [d.name, d.leanKind, d.file, d.line, d.hasSorry, d.isPrivate, d.unchecked]), [
+    ['choice', 'axiom', 'A.lean', 2, false, false, undefined], ['one', 'def', 'A.lean', 3, false, true, undefined],
+    ['even', 'def', 'A.lean', 6, false, false, 'partial'], ['late', 'lemma', 'B.lean', 3, true, false, undefined]]);
+  const late = untagged[3];
+  assert.deepEqual([late.doc, late.attrs, late.code.trim(), late.x, late.resultNames],
+    ['its doc', ['simp'], 'lemma late : True := by admit', [], []], 'with what the page needs to show the code');
+  assert.deepEqual(nodes.map(node => node.usesUntagged), [3, 1], 'and each result says how many it names itself');
+});
+
+test('a result is proved if all its declarations are theorems or lemmas, and it is finished', () => {
+  const p = P.parseProject([lean('A.lean', `
+@[blueprint] theorem a : True := trivial
+@[blueprint] lemma b : True := sorry
+@[blueprint] def c : Nat := 1
+@[blueprint (latexEnv := "theorem")] instance d : Inhabited Nat := ⟨1⟩
+@[blueprint "e"] theorem e1 : True := trivial
+@[blueprint "e"] def e2 : Nat := 1
+@[blueprint] axiom f : True
+theorem gap : True := sorry
+@[blueprint] theorem g : True := gap
+`)]);
+  assert.deepEqual(p.nodes.filter(node => node.isProved).map(node => node.id), ['a']);
+  assert.deepEqual(p.nodes.find(node => node.id === 'e').parts.map(part => [part.name, part.leanKind]), [['e2', 'def']]);
 });
 
 test('links through untagged helpers in a mutual block reach what any of them uses', () => {
@@ -527,4 +673,28 @@ test('a result has a proof part as in LeanArchitect: a theorem, or a tag with a 
   assert.deepEqual(flags('@[blueprint (proof := /-- p -/) (hasProof := false)]\ntheorem t (h : E = 2) : True := by\n  have := D\n  trivial\n'), [F.STATEMENT, F.STATEMENT], 'hasProof decides over a proof field');
   assert.deepEqual(flags('@[blueprint]\ntheorem t (h : E = 2) : True := by\n  have := D\n  trivial\n'), [F.STATEMENT, F.PROOF], 'a plain theorem has a proof part');
   assert.deepEqual(flags('@[blueprint]\ndef t (n : Fin E) : Nat := D\n'), [F.STATEMENT, F.STATEMENT], 'a plain definition has none');
+});
+
+test('of two files with one module name, the imports of the last count: a file that reaches Architect only by the first is warned of', () => {
+  const warned = first => P.parseProject([lean('A.B.lean', first), lean('A/B.lean', 'def b := 1\n'),
+    lean('C.lean', 'import A.B\n@[blueprint "c"] theorem c : True := trivial\n')])
+    .warnings.filter(({ text }) => text.includes('without importing Architect')).map(({ path }) => path);
+  assert.deepEqual(warned('import Architect\n'), ['C.lean']);
+  assert.deepEqual(warned('import Architect\n@[blueprint "a"] theorem a : True := trivial\n'), ['C.lean'], 'not the first, which imports it');
+
+  const both = (first, second) => P.parseProject([lean('A.B.lean', first + '@[blueprint "a"] theorem a : True := trivial\n'),
+    lean('A/B.lean', second + 'def b := 1\n'), lean('D.lean', 'import Architect\n')]).warnings.map(({ path }) => path);
+  assert.deepEqual(both('import D\n', ''), [], 'the first reaches it through D');
+  assert.deepEqual(both('', 'import Architect\n'), ['A.B.lean'], 'only the second imports it');
+});
+
+test('of two files with one module name, both are read, though only one has a tag', () => {
+  // lean/ holds the lakefile, so Main.lean and lean/Main.lean are both the module Main
+  const p = P.parseProject([
+    lean('Main.lean', 'import Architect\nimport Lib\n@[blueprint "main"] theorem main : True := lib\n'),
+    lean('Lib.lean', 'import Architect\n@[blueprint "lib"] theorem lib : True := trivial\n'),
+    { path: 'lean/lakefile.toml', text: 'name = "x"\n' },
+    lean('lean/Main.lean', 'import Lib\ntheorem other : True := trivial\n'),
+    lean('lean/Lib.lean', 'theorem further : True := trivial\n')]);
+  assert.deepEqual(uses(p, 'main'), ['lib']);
 });

@@ -19,6 +19,8 @@ def unit_tests(browser, tests_url):
     fixtures = {
         'first-project': project_files(EXAMPLE),
         'core-build': project_files(os.path.join(FIXTURES, 'core-build')),
+        'core-build-v6': project_files(os.path.join(FIXTURES, 'core-build-v6')),
+        'module-build': project_files(os.path.join(FIXTURES, 'module-build')),
         'compiled': project_files(os.path.join(FIXTURES, 'compiled')),
         # with no shared settings: there is no leanbrowse.config.js in that folder
         'configured': project_files(os.path.join(FIXTURES, 'configured'), settings_folder=FIXTURES),
@@ -36,8 +38,11 @@ def unit_tests(browser, tests_url):
         elif result.get('skipped'):
             note = ' — skipped: ' + result['skipped']
         check(not note, result['name'] + note)
-    check(len(results) >= 181, '%d unit tests ran, at least the 181 there are on 9 December 2026: a test file '
-                               'that fails to load is noticed' % len(results))
+    loaded = page.evaluate("[...document.scripts].map(script => script.getAttribute('src'))")
+    files = ['tests/' + name for name in os.listdir(os.path.join(ROOT, 'tools', 'tests')) if name.endswith('.js')]
+    missing = sorted(set(files).difference(loaded))
+    check(results and files and not missing, 'tools/tests.html loads each of the %d files of tools/tests/%s'
+          % (len(files), ': not ' + ', '.join(missing) if missing else ''))
     no_errors(errors)
     same_settings(ask(page, 'settings'))
     page.close()

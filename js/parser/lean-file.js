@@ -18,13 +18,18 @@
     parseHints,
   } = Parser;
 
+  // The header of a file of Lean's module system: there, a declaration is private unless it says `public`
+  const IS_MODULE = /^\s*module(?![\p{L}\p{N}_'!?.])/u;
+  const HEADER = /^\s*(?:module(?![\p{L}\p{N}_'!?.])\s*)?(?:prelude(?![\p{L}\p{N}_'!?.]))?/u;       // up to the imports
+
   /** Read a Lean file into a LeanFile. */
   function readLeanFile(path, module, source) {
-    const { masked, comments, hints } = blankComments(source);
+    const { masked: code, comments, hints } = blankComments(source);
+    const masked = code.replace(HEADER, words => words.replace(/\S/g, ' '));               // imports may follow on the line
     const brackets = bracketSpans(masked);
     const file = {
-      path, module, lineStarts: lineStartsOf(source),
-      imports: [], moduleDoc: null, declarations: [], attributeCommands: [], notes: [], warnings: [],
+      path, module, lineStarts: lineStartsOf(source), isModule: IS_MODULE.test(code),
+      imports: [], importsAll: [], importsPublic: [], moduleDoc: null, declarations: [], attributeCommands: [], notes: [], warnings: [],
     };
     const reading = {                              // handed to most functions below
       file, source, masked, comments,
@@ -108,7 +113,8 @@
       }
       if (commands.length) commands[commands.length - 1].end = start;
       commands.push({ start, end: source.length, doc: docAt.get(start) });
-      margin = OPENS_SCOPE.test(text) ? Infinity : indent;
+      const first = attributesEnd(reading, start);           // of `@[expose] public section`, what follows it
+      margin = OPENS_SCOPE.test(first ? masked.slice(first, first + LONGEST).trimStart() : text) ? Infinity : indent;
     }
     return commands;
   }
@@ -154,7 +160,7 @@
   /* ---------- what comes before a declaration ---------- */
 
   const newPrefix = start => (
-    { start, doc: null, docSpan: null, attributes: [], openNamespaces: [], modifiers: [] });
+    { start, doc: null, docSpan: null, attributes: [], openNamespaces: [], openNames: [], modifiers: [] });
 
   const ONLY_MODIFIERS = new RegExp('^' + MODIFIER + '(?:\\s+' + MODIFIER + ')*$');
 
@@ -171,7 +177,7 @@
       position = doc.end;
       const alone = !masked.slice(position, end).trim();
       // A doc comment on its own drops what came before it, except an `open … in`.
-      if (alone) prefix = Object.assign(newPrefix(start), { openNamespaces: prefix.openNamespaces });
+      if (alone) prefix = Object.assign(newPrefix(start), { openNamespaces: prefix.openNamespaces, openNames: prefix.openNames });
       prefix.doc = commentText(source, doc);
       prefix.docSpan = [doc.start + 3, doc.end - 2];
     }
@@ -182,8 +188,10 @@
       if (position >= end) return -1;
       const scopedEnd = scopedCommandEnd(reading, position);
       if (scopedEnd) {                             // it stands before the doc comment and the attributes
-        const opened = /^open\s([^]*)\sin$/.exec(masked.slice(position, scopedEnd));
-        for (const name of opened ? namespacesIn(opened[1]) : []) prefix.openNamespaces.push(name);
+        const open = /^open\s([^]*)\sin$/.exec(masked.slice(position, scopedEnd));
+        const opened = openedBy(open ? open[1] : '');
+        prefix.openNamespaces.push(...opened.namespaces);
+        prefix.openNames.push(...opened.names);
         position = scopedEnd;
         skipSpace();
         prefix.start = position;
@@ -202,25 +210,45 @@
     return position;
   }
 
-  const namespacesIn = list => list.split(/\s+/).filter(word => word !== 'scoped' && nameAtStart(word));
+  const wordsIn = text => text.match(/(?:«[^«»]*»|[^\s«]+|«)+/g) || [];                   // «a b» is one
+
+  /** What the text after `open` opens: { namespaces, names }. `N (a b)` is read as `N`, with N.a and N.b as names.
+   *  Nothing after `open scoped`, which brings notation but no names. */
+  function openedBy(text) {
+    if (/^\s*scoped\s/.test(text)) return { namespaces: [], names: [] };
+    const [list, some = ''] = text.replace(/\b(hiding|renaming)\b[^]*$/, '').split(/[()]/);
+    const namespaces = list.split(/\s+/).filter(nameAtStart).slice(-MOST);
+    return { namespaces, names: wordsIn(some).slice(-MOST).map(name => withoutGuillemets(namespaces[0] + '.' + name)) };
+  }
 
   /* ---------- commands ---------- */
 
   const MODIFIERS = new RegExp('^(?:' + MODIFIER + '\\s+)+');
-  const IMPORT = /\bimport\s+(?:all\s+)?(\S+)/g;  // there may be several on a line
+  // several on a line, perhaps; before « no space is needed
+  const IMPORT = /(\bpublic\s+)?(?:\bmeta\s+)?\bimport(?:\s+(all(?:\s+|(?=«)))?|(?=«))((?:«[^«»]*»|[^\s«]+|«)+)/g;
 
   /** Read the command at `start`, whose prefix has been read. */
   function readCommand(reading, start, end) {
     const { file, scopes } = reading;
-    const { namespace, openNamespaces, variables } = currentScope(reading);
+    const { namespace, openNamespaces, openNames, variables } = currentScope(reading);
     const text = reading.masked.slice(start, end).trimEnd();
     const afterModifiers = text.replace(MODIFIERS, '');
     const keyword = (/^\w+/.exec(text) || [''])[0];
 
     if (/^import\b/.test(afterModifiers)) {
-      for (const [, module] of text.matchAll(IMPORT)) file.imports.push(withoutGuillemets(module));
+      let isPublicBefore = reading.prefix.modifiers.includes('public');      // on a line before the first import
+      for (const [, isPublic, all, name] of text.matchAll(IMPORT)) {
+        const module = withoutGuillemets(name), isPassedOn = !file.isModule || isPublic || isPublicBefore;
+        isPublicBefore = false;
+        file.imports.push(module);
+        if (all) file.importsAll.push(module);
+        if (isPassedOn) file.importsPublic.push(module);
+      }
     } else if (/^section\b/.test(afterModifiers)) {
-      scopeNames(afterModifiers).forEach(() => openScope(reading, start, {}));
+      // `public section`: all in it is public, also in the scopes inside it
+      const isPublic = currentScope(reading).isPublic || /\bpublic\b/.test(text.slice(0, -afterModifiers.length)) ||
+        reading.prefix.modifiers.includes('public');
+      scopeNames(afterModifiers).forEach(() => openScope(reading, start, { isPublic }));
     } else if (keyword === 'namespace') {
       let inner = namespace;
       for (const name of scopeNames(text)) {
@@ -233,9 +261,9 @@
     } else if (keyword === 'end') {
       scopes.length = Math.max(1, scopes.length - scopeNames(text).length);
     } else if (keyword === 'open') {
-      const list = text.replace(/^open\s+/, '').replace(/\b(hiding|renaming)\b[\s\S]*$/, '');
-      const opened = namespacesIn(list.replace(/\([^)]*\)/g, ' '));
-      changeScope(reading, { openNamespaces: openNamespaces.concat(opened).slice(-MOST) });
+      const { namespaces, names } = openedBy(text.slice('open'.length));
+      changeScope(reading, { openNamespaces: openNamespaces.concat(namespaces).slice(-MOST),
+        openNames: openNames.concat(names).slice(-MOST) });
     } else if (keyword === 'variable') {
       const more = binderTypes(text.slice('variable'.length), { __proto__: null, ...variables });
       if (Object.keys(more).length < MOST) changeScope(reading, { variables: more });
@@ -259,15 +287,15 @@
     const close = open < 0 ? -1 : closingBracket(text, open);
     if (close < 0) return;
     const { tag } = readAttributes(source, masked, start + open + 1, start + close);
-    const targets = text.slice(close + 1).split(/\s+/).filter(word => nameAtStart(word) === word);
+    const targets = wordsIn(text.slice(close + 1)).filter(word => nameAtStart(word) === word);
     if (!tag || !targets.length) return;
-    const { namespace, openNamespaces } = currentScope(reading);
+    const { namespace, openNamespaces, openNames } = currentScope(reading);
     const end = start + text.length;
     file.attributeCommands.push({
       tag, targets: targets.map(withoutGuillemets),
       module: file.module, path: file.path,
       offset: start, line: lineOf(file, start), endLine: lineOf(file, end), code: source.slice(start, end),
-      fullName: inNamespace(namespace, ''), namespace, openNamespaces,
+      fullName: inNamespace(namespace, ''), namespace, openNamespaces, openNames,
       libraryNames: [],                            // filled in by build.js
     });
   }
@@ -288,11 +316,12 @@
     const scope = currentScope(reading);
     const hints = takeHints(reading, end);         // before it, inside it, or on its last line
     const tagged = prefix.attributes.find(attribute => attribute.tag);
+    const isPublic = !file.isModule || scope.isPublic || modifiers.includes('public');
 
     file.declarations.push({
       module: file.module, path: file.path,
       fullName: written ? inNamespace(scope.namespace, withoutGuillemets(written)) : null,
-      leanKind, modifiers, isPrivate: modifiers.includes('private'), mutual: scope.mutual,
+      leanKind, modifiers, isPrivate: modifiers.includes('private') || !isPublic, mutual: scope.mutual,
       prefixStart: lineStartBefore(source, prefix.start),
       offset: start, line: lineOf(file, start), endLine: lineOf(file, end), code: source.slice(start, end),
       doc: prefix.doc, docSpan: prefix.docSpan,
@@ -301,6 +330,7 @@
       otherAttributes: prefix.attributes.flatMap(attribute => attribute.others),
       hints: Object.assign({}, scope.hints, hints.values), ownHints: hints.values, hintSpans: hints.spans,
       namespace: scope.namespace, openNamespaces: scope.openNamespaces.concat(prefix.openNamespaces),
+      openNames: scope.openNames.concat(prefix.openNames),
       variables: scope.variables,
       ...parts,
       // filled in by build.js and mentions.js
@@ -354,7 +384,8 @@
   // What holds at some point of a file. `namespace`, `section` and `mutual` open a new scope, which starts
   // with all that holds around it and is gone at its `end`. Its parts are never changed but replaced, for
   // declarations keep them.
-  const FILE_SCOPE = { namespace: '', openNamespaces: [], variables: { __proto__: null }, hints: {}, mutual: 0 };
+  const FILE_SCOPE = { namespace: '', openNamespaces: [], openNames: [], variables: { __proto__: null }, hints: {}, mutual: 0,
+    isPublic: false };
   // Nested scopes, opened namespaces, variables: more than any real file has. Every declaration looks at all
   // of them, so without a limit an odd file could take very long.
   const MOST = 200;

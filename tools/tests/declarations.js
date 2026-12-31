@@ -214,8 +214,8 @@ test('Lean code in a subfolder: module names count from the folder that holds th
 test('a folder with no @[blueprint] tag draws nothing: LeanBrowse reads LeanArchitect projects only', () => {
   const p = P.parseProject([lean('Lib/A.lean', '/-- Doc. -/\ndef a : Nat := 1\ntheorem t : a = 1 := rfl\n')]);
   assert.equal(p.nodes.length, 0);
-  assert.equal(p.stats.leanFiles, 1, 'the file was read, so the page can say that it has no tag');
-  assert.equal(p.stats.unannotated, 2);
+  assert.equal(p.stats.leanFiles, 1, 'the file was found, so the page can say that it has no tag');
+  assert.equal(p.stats.declarations, 0, 'and nothing in it is read, as no result can lead there');
 });
 
 test('a project is LeanArchitect’s if a file imports Architect: Verso Blueprint has the same tag', () => {

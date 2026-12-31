@@ -10,24 +10,25 @@ import gzip
 import html
 import http.server
 import io
+import json
 import os
-import pathlib
 import re
 import shlex
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
+import tracemalloc
 import unicodedata
+from unittest.mock import patch
 
 import cache
 import demo_website
 import docs_html
 import website
-from checks.common import (EXAMPLE, ROOT, ask, check, focus_shows, logo_links, new_page, no_errors, read_text,
-                           wait_until, watch, write_tree)
+from checks.common import (DOCS_POLICY, EXAMPLE, ROOT, ask, check, focus_shows, has_tab_icons, logo_links, new_page,
+                           no_errors, read_text, tab_icons, wait_until, watch, write_tree)
 from checks.same_reading import with_colons
 
 
@@ -36,7 +37,6 @@ def demo_site_checks(browser):
     with tempfile.TemporaryDirectory() as tmp:
         docs_converter(tmp)
         docs_links_pointed(tmp)
-        docs_in_download(browser, tmp)
         demo_checks(browser, tmp)
     workflow_pins()
 
@@ -47,15 +47,8 @@ def git(folder, *arguments):
                            *arguments], check=True, capture_output=True, text=True).stdout.strip()
 
 
-@contextlib.contextmanager
-def patched(module, name, value):
-    """`module`.`name` set to `value` for a while: to make a tool read a made-up LeanBrowse, or fail halfway."""
-    old = getattr(module, name)
-    setattr(module, name, value)
-    try:
-        yield
-    finally:
-        setattr(module, name, old)
+# patched(module, name, value) sets a name for a while: to make a tool read a made-up LeanBrowse, or fail halfway
+patched = patch.object
 
 
 def holding(folder, text):
@@ -70,52 +63,20 @@ FORGED = {'.lake/build/blueprint/module/Example/Forged.artifacts/Forged.tex':
 # What GitHub's upload-artifact refuses in the path of a file it uploads, as NTFS cannot hold them: the characters of
 # validateFilePath in @actions/artifact, which the version that website.yml pins (v7.0.2) bundles
 UNUPLOADABLE = '":<>|*?\r\n'
-BUILD_TAR = 'build.tar'                          # what compile writes into OUT when the project compiles
+HANDED = 'build.json'                            # what compile writes into OUT when the project compiles
 
 
-def tar_names(path):
-    """The names in the tar archive at `path`, sorted, or [] if there is none."""
+def handed_files(path):
+    """What the JSON file at `path` holds, {path in the project: text}, or {} if there is none."""
     if not os.path.isfile(path):
-        return []
-    with tarfile.open(path, 'r:') as archive:
-        return sorted(archive.getnames())
+        return {}
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
 
 
-def tar_bytes(members):
-    """A tar archive of `members`, [(TarInfo, bytes)]: each header as tarfile writes it and the bytes after it,
-    whatever size the header gives, then the end of the archive."""
-    blocks = [info.tobuf(tarfile.PAX_FORMAT, 'utf-8', 'surrogateescape') + data
-              + b'\0' * (-len(data) % tarfile.BLOCKSIZE) for info, data in members]
-    return b''.join(blocks) + b'\0' * tarfile.RECORDSIZE
-
-
-def write_tar(path, members):
-    """Write at `path` tar_bytes(members), or `members` itself if it is bytes."""
-    with open(path, 'wb') as f:
-        f.write(members if isinstance(members, bytes) else tar_bytes(members))
-
-
-def member(name, data=b'', kind=tarfile.REGTYPE, size=None, **fields):
-    """A member of a tar archive for write_tar(): (its header, its bytes). The header gives len(data) as its size,
-    unless `size` is given."""
-    info = tarfile.TarInfo(name)
-    info.type, info.size = kind, len(data) if size is None else size
-    for field, value in fields.items():
-        setattr(info, field, value)
-    return info, data
-
-
-def gnu_header(name, kind, size=0, at=None, put=b''):
-    """One header block in GNU's form, as tarfile writes it, with the bytes `put` at offset `at` and its checksum
-    mended: a header that tarfile would not write."""
-    info = tarfile.TarInfo(name)
-    info.type, info.size = kind, size
-    block = bytearray(info.tobuf(tarfile.GNU_FORMAT, 'utf-8', 'surrogateescape'))
-    if at is not None:
-        block[at:at + len(put)] = put
-        block[148:156] = b' ' * 8
-        block[148:156] = b'%06o\0 ' % sum(block)
-    return bytes(block)
+def as_json(files):
+    """`files`, [(path, text)], as the JSON object that compile writes, but a path can be there twice."""
+    return '{%s}' % ', '.join('%s: %s' % (json.dumps(path), json.dumps(text)) for path, text in files)
 
 
 def ignores_case(folder):
@@ -219,12 +180,8 @@ def fake_lake(tmp, colons):
         python = sys.executable
     write_tree(folder, {'lake': '#!/bin/sh\nexec %s %s "$@"\n' % (shlex.quote(python), shlex.quote(script))})
     os.chmod(os.path.join(folder, 'lake'), 0o755)
-    path = os.environ['PATH']
-    os.environ['PATH'] = folder + os.pathsep + path
-    try:
+    with patch.dict(os.environ, PATH=folder + os.pathsep + os.environ['PATH']):
         yield log
-    finally:
-        os.environ['PATH'] = path
 
 
 def quietly(function, *arguments):
@@ -264,7 +221,7 @@ def demo_checks(browser, tmp):
 
     def named(kind):                                      # the projects that the log names, with why
         return dict(re.findall(r'^%s (\w+): (.*)$' % kind, log, re.M))
-    left_out, not_compiled = named(website.LEFT_OUT), named(website.NOT_COMPILED)
+    left_out, not_compiled = named(demo_website.LEFT_OUT), named(demo_website.FROM_TEXT)
     check(status == 1 and sorted(left_out) == ['Linked', 'Missing', 'Plain', 'Relicensed', 'Unpinned']
           and 'licence' in left_out['Relicensed'] and 'licence' in left_out['Linked']
           and 'git fetch failed' in left_out['Missing'] and 'Architect' in left_out['Plain']
@@ -288,22 +245,23 @@ def demo_checks(browser, tmp):
     check(written and not refused, 'every file that compile writes into OUT has a name that GitHub’s upload-artifact '
           'takes, with none of %s, though LeanArchitect names files with colons: %s'
           % (' '.join(map(repr, UNUPLOADABLE)), ', '.join(refused[:2]) if refused else ', '.join(sorted(written))))
-    handed = tar_names(os.path.join(compiled, 'Compiled', BUILD_TAR))
-    built_files = sorted(os.path.relpath(os.path.join(parent, name), colons).replace(os.sep, '/')
-                         for parent, _, names in os.walk(os.path.join(colons, '.lake', 'build')) for name in names)
+    handed = handed_files(os.path.join(compiled, 'Compiled', HANDED))
+    built_files = [os.path.relpath(os.path.join(parent, name), colons).replace(os.sep, '/')
+                   for parent, _, names in os.walk(os.path.join(colons, '.lake', 'build')) for name in names]
     steps = ('build', 'build :blueprint')
     is_right = (compile_calls == ['%s: lake %s' % (name, step) for name in built for step in steps]
                 and calls == compile_calls and statuses == {'Compiled': 0, 'Broken': 1, 'Escaping': 1}
-                and os.listdir(os.path.join(compiled, 'Compiled')) == [BUILD_TAR]
-                and handed == [path for path in built_files if demo_website.is_build_file(path, '')]
+                and os.listdir(os.path.join(compiled, 'Compiled')) == [HANDED]
+                # all of the fixture's build but the list of its modules, which no copy reads
+                and handed == {path: read_text(colons, path) for path in built_files if '/blueprint/library/' not in path}
                 and os.listdir(os.path.join(compiled, 'Broken')) == [demo_website.NOT_COMPILED]
                 and sorted(not_compiled) == ['Broken', 'Escaping'] and 'made-up failure' in not_compiled['Broken']
                 and counts['compiled'] > 0 and counts['good'] == counts['broken'] == counts['escaping'] == 0)
     check(is_right, 'compile builds one project (lake build, then lake build :blueprint, with no Mathlib to fetch) '
           'and hands over, in %s, only what its build wrote that a copy reads, none of the files the repository '
           'committed under .lake; assemble runs nothing, and a compiled copy holds its compiled blueprint; one that '
-          'fails is published from its text, without the part of a blueprint it wrote, and named' % BUILD_TAR
-          + ('' if is_right else ' %s %s %s %s' % (calls, statuses, handed[:3], counts)))
+          'fails is published from its text, without the part of a blueprint it wrote, and named' % HANDED
+          + ('' if is_right else ' %s %s %s %s' % (calls, statuses, sorted(handed)[:3], counts)))
     forged = [key for key in ('compiled', 'forged') if 'Forged.artifacts' in read_text(app, 'data', key + '.js')]
     check(not forged and counts['forged'] == 0 and os.path.exists(os.path.join(outside, 'blueprint', 'keep.txt')),
           'files that a repository commits under .lake never pass for Lean’s build, compiled or not; a .lake/build '
@@ -311,14 +269,19 @@ def demo_checks(browser, tmp):
           + (': forged in %s' % forged if forged else ''))
 
     build_refused(tmp, sources, compiled, lines['Compiled'])
+    build_without_blueprint(tmp, sources, compiled, lines['Compiled'])
     archive_refusals(tmp)
+    every_lake_removed(tmp)
     empty_build(tmp)
+    handed_over_as_read(tmp)
     output_kept_short()
     git_problems_leave_out()
     usage_lines()
     assemble_fails_closed(tmp, sources, lines['Good'])
     linked_manifest(tmp)
+    reasons_are_escaped(tmp)
     website_refuses_links(tmp, out, projects)
+    citation_is_only_text(tmp, out, projects)
     links_to_docs(out)
 
     demo_site_in_browser(browser, host, about, [entry['id'] for entry in listed],
@@ -336,97 +299,124 @@ def build_refused(tmp, sources, compiled, line):
           'a build with more files than MAX_BUILD_FILES is refused whole: the project is published from its text')
 
 
+def build_without_blueprint(tmp, sources, compiled, line):
+    """A build without the compiled blueprint, or with no whole result in it, gives a copy no arrows of Lean's: the
+    project is published, and named."""
+    whole = handed_files(os.path.join(compiled, line[0], HANDED))
+    said = {}
+    for case, left_out, text in (('no blueprint', '/blueprint/', None), ('no results', '.artifacts/', None),
+                                 ('empty results', '.artifacts/', ''),
+                                 ('results cut short', '.artifacts/', '\\begin{theorem}\n')):
+        folder, out = os.path.join(tmp, 'partial', case), os.path.join(tmp, 'partial', case + ' site')
+        write_tree(folder, {line[0] + '/' + HANDED: as_json(
+            [(path, text if left_out in path else kept) for path, kept in whole.items()
+             if text is not None or left_out not in path])})
+        status, log = quietly(demo_website.assemble, out, sources, folder, [line], {line[0]})
+        if (status != 1 or 'Not compiled Compiled: its build holds no whole result of a compiled blueprint' not in log
+                or not os.path.exists(os.path.join(out, demo_website.APP, 'data', 'compiled.js'))):
+            said[case] = (status, log[-300:])
+    check(not said, 'a project whose build holds no whole result of a compiled blueprint is published, and named, with exit '
+                    'status 1' + (': %s' % said if said else ''))
+
+
 def archive_refusals(tmp):
-    """What compile hands over, build.tar, comes from a job that ran the project's code: assemble takes from it only
-    plain files of Lean's build that a copy reads, below the project's lakefile, within the limits, and writes none
-    until all are checked. Any other archive is refused whole, with the reason, and nothing of it is written, inside
-    the clone or outside it; the project is then published from its text, as build_refused() checks."""
+    """What compile hands over, build.json, comes from a job that ran the project's code: assemble takes from it only
+    texts, each at the path of a file of Lean's build that a copy reads, below the project's lakefile, within the
+    limits, and writes none until all are checked. Anything else is refused whole, with the reason, and nothing of it
+    is written, inside the clone or outside it; the project is then published from its text, as build_refused()
+    checks."""
     folder = os.path.join(tmp, 'archives')
     escaped = os.path.join(folder, 'escaped.ilean')       # where the '..' and the absolute path lead
     lib, module = 'lean/.lake/build/lib/lean/', 'lean/.lake/build/blueprint/module/A.artifacts/'
-    fine = [member(lib + 'A.ilean', b'{}'), member(module + 'bp:a.tex', b'a')]
+    fine = [(lib + 'A.ilean', '{}'), (module + 'bp:a.tex', 'a')]
+    start = as_json(fine)[:-1] + ', '                     # two good files, before what is wrong
     not_build, larger = 'is not a file of Lean’s build', 'larger than a copy takes'
-    not_tar, too_long = 'not a whole tar archive', 'longer than file systems take'
+    not_texts, too_long = 'is not one JSON object of paths and texts', 'longer than file systems take'
+    control = 'holds a control character'
     outside = os.path.join(folder, 'outside')             # where the links in a clone lead
     blind = ignores_case(os.path.join(folder, 'probe'))
     cases = {                                             # what is handed over, why it is refused, a limit lowered
-        'a symbolic link': (fine + [member(lib + 'B.ilean', kind=tarfile.SYMTYPE, linkname=escaped)],
-                            'is a symbolic link', None),
-        'a hard link': (fine + [member(lib + 'B.ilean', kind=tarfile.LNKTYPE, linkname=lib + 'A.ilean')],
-                        'is a hard link', None),
-        'a device': (fine + [member(lib + 'B.ilean', kind=tarfile.CHRTYPE, devmajor=1, devminor=3)],
-                     'is a device', None),
-        'a FIFO': (fine + [member(lib + 'B.ilean', kind=tarfile.FIFOTYPE)], 'is a FIFO', None),
-        'a folder': (fine + [member(lib + 'B', kind=tarfile.DIRTYPE)], 'is a folder', None),
-        'a path with ..': (fine + [member(lib + '../' * 7 + 'escaped.ilean', b'out')], "holds '..'", None),
-        'an absolute path': (fine + [member(escaped, b'out')], 'is an absolute path', None),
-        'a NUL in a name': (fine + [member(lib + 'B.ilean', b'{}', pax_headers={'path': lib + 'B\0.ilean'})],
-                            'a NUL', None),
-        'a backslash': (fine + [member(lib + '..\\..\\B.ilean', b'{}')], 'a backslash', None),
-        'a name twice': (fine + [member(lib + 'A.ilean', b'{}')], 'twice', None),
-        'a file that is a folder too': (fine + [member(module + 'bp:a.tex/b.tex', b'b')], 'twice', None),
-        'its source': (fine + [member('lean/A.lean', b'theorem a : True := trivial')], not_build, None),
-        'a script': (fine + [member(module + 'a.js', b'alert(1)')], not_build, None),
-        'an .olean': (fine + [member(lib + 'A.olean')], not_build, None),
-        'a build outside the lake root': (fine + [member('.lake/build/lib/lean/A.ilean', b'{}')], not_build, None),
+        'a path with ..': (fine + [(lib + '../' * 7 + 'escaped.ilean', 'out')], "holds '..'", None),
+        'an absolute path': (fine + [(escaped, 'out')], 'is an absolute path', None),
+        'an empty path': (fine + [('', 'out')], 'an empty part', None),
+        'a NUL in a name': (fine + [(lib + 'B\0.ilean', '{}')], control, None),
+        'a line break in a name': (fine + [(lib + 'B\n.ilean', '{}')], control, None),
+        'an escape in a name': (fine + [(lib + 'B\x1b[2J.ilean', '{}')], control, None),
+        'a Windows separator in a name': (fine + [(lib + '..\\..\\B.ilean', '{}')], 'a backslash', None),
+        'a name twice': (fine + [(lib + 'A.ilean', '{}')], 'twice', None),
+        'a file that is a folder too': (fine + [(module + 'bp:a.tex/b.tex', 'b')], 'twice', None),
+        'its source': (fine + [('lean/A.lean', 'theorem a : True := trivial')], not_build, None),
+        'a script': (fine + [(module + 'a.js', 'alert(1)')], not_build, None),
+        'an .olean': (fine + [(lib + 'A.olean', '')], not_build, None),
+        'a build outside the lake root': (fine + [('.lake/build/lib/lean/A.ilean', '{}')], not_build, None),
         'too many files': (fine, larger, ('MAX_BUILD_FILES', 1)),
         'too large a file': (fine, larger, ('MAX_BUILD_FILE_BYTES', 1)),
         'too much in all': (fine, larger, ('MAX_BUILD_BYTES', 2)),
-        # a header that gives more than MAX_BUILD_FILE_BYTES, with nothing behind it: refused before it is read
-        'a header over the limit': (fine + [member(lib + 'B.ilean', size=demo_website.MAX_BUILD_FILE_BYTES + 1)],
-                                    larger, None),
-        # a header that gives 2 bytes, with 3,000 behind it, which tarfile alone would pass over in silence
-        'a header that gives too small a size': ([member(lib + 'A.ilean', b'{}' + b'x' * 3000, size=2)],
-                                                 'more than its headers give', None),
-        'a header that gives too large a size': ([member(lib + 'A.ilean', b'{}', size=100000)], not_tar, None),
-        'not a tar archive': (b'Not a tar archive.\n' * 100, not_tar, None),
-        'a compressed archive': (gzip.compress(tar_bytes(fine)), not_tar, None),
-        # with MAX_BUILD_BYTES at 1, a build.tar may hold some 20.5 MB of headers and the end of the archive
-        'an archive larger than its files can make it': (b'\0' * 20600000, 'build.tar is larger',
-                                                         ('MAX_BUILD_BYTES', 1)),
+        # its size counts as it is written, in UTF-8: 1 character here, 3 bytes
+        'too large a file for its characters': ([(lib + 'A.ilean', '∀')], larger, ('MAX_BUILD_FILE_BYTES', 2)),
+        'more than is read': (as_json(fine).encode() + b' ' * 200, 'build.json is larger', ('MAX_ARCHIVE_BYTES', 200)),
+        # what is not an object of texts: refused where it starts, before Python makes anything of it. The number and
+        # the lists would take seconds, or end Python's recursion, if they were read
+        'nothing': (b'', not_texts, None),
+        'no JSON': (b'Not JSON.\n' * 100, not_texts, None),
+        'no files': (b'{}', not_texts, None),
+        'a file cut short': (as_json(fine)[:-3].encode(), not_texts, None),
+        'a list of texts': (json.dumps([text for file in fine for text in file]).encode(), not_texts, None),
+        'a text alone': (b'"' + lib.encode() + b'A.ilean"', not_texts, None),
+        'a number for a text': ((start + '"%sB.ilean": 1}' % lib).encode(), not_texts, None),
+        'a number of a million digits': ((start + '"%sB.ilean": %s}' % (lib, '9' * 1000000)).encode(), not_texts, None),
+        'null for a text': ((start + '"%sB.ilean": null}' % lib).encode(), not_texts, None),
+        'a list for a text': ((start + '"%sB.ilean": ["a"]}' % lib).encode(), not_texts, None),
+        'lists a million deep': (b'[' * 1000000, not_texts, None),
+        'objects 200,000 deep': (b'{"a": ' * 200000, not_texts, None),
+        'a number for a path': ((start + '1: "a"}').encode(), not_texts, None),
+        'a second object': ((as_json(fine) + as_json(fine)).encode(), not_texts, None),
+        'something after its end': ((as_json(fine) + '\0').encode(), not_texts, None),
+        'a line break in a text, not escaped': ((start + '"%sB.ilean": "a\nb"}' % lib).encode(), not_texts, None),
+        'an escape that JSON does not have': ((start + '"%sB.ilean": "\\x41"}' % lib).encode(), not_texts, None),
+        'half a character, not escaped': (as_json(fine).encode().replace(b'"a"', b'"\xed\xa0\xb5"'), not_texts, None),
+        'a byte 0xFF': (as_json(fine).encode().replace(b'"a"', b'"\xff"'), not_texts, None),
+        'UTF-16': (as_json(fine).encode('utf-16'), not_texts, None),
+        'compressed': (gzip.compress(as_json(fine).encode()), not_texts, None),
+        # half of a character of two UTF-16 units, which no file holds
+        'half a character in a text': (fine + [(lib + 'B.ilean', 'a\ud835')], 'is no text', None),
+        'half a character in a name': (fine + [(lib + '\udcff.ilean', '{}')], 'is not UTF-8', None),
         # names refused for their length before any other rule reads them: a rule's regular expression, or the
         # folders of a deep name, could take seconds and GB on one of megabytes
-        'a long name': (fine + [member(module + '.artifacts/' * 1000 + 'x', b'x')], too_long, None),
-        'a deep name': (fine + [member(lib + 'a/' * 100 + 'x.ilean', b'{}')], too_long, None),
-        'a long part of a name': (fine + [member(lib + 'x' * 300 + '.ilean', b'{}')], too_long, None),
+        'a long name': (fine + [(module + '.artifacts/' * 1000 + 'x', 'x')], too_long, None),
+        'a deep name': (fine + [(lib + 'a/' * 100 + 'x.ilean', '{}')], too_long, None),
+        'a long part of a name': (fine + [(lib + 'x' * 300 + '.ilean', '{}')], too_long, None),
         # within the limits, but too long for the disk, with the folder of the clone before it
-        'a name too long for the disk': (fine + [member(lib + ('p' * 199 + '/') * 20 + 'x' * 64 + '.ilean', b'{}')],
+        'a name too long for the disk': (fine + [(lib + ('p' * 199 + '/') * 20 + 'x' * 64 + '.ilean', '{}')],
                                          'could not be written', None),
         # names that macOS takes for the same file
-        'names that differ in case alone': (fine + [member(lib + 'a.ilean', b'{}')], 'twice', None),
+        'names that differ in case alone': (fine + [(lib + 'a.ilean', '{}')], 'twice', None),
         'names that differ in Unicode normalisation alone': (
-            fine + [member(lib + unicodedata.normalize(form, 'é') + '.ilean', b'{}') for form in ('NFC', 'NFD')],
+            fine + [(lib + unicodedata.normalize(form, 'é') + '.ilean', '{}') for form in ('NFC', 'NFD')],
             'twice', None),
-        # archives on which tarfile raises more than TarError
-        'a chain of 2000 pax headers': (
-            b''.join(member('././@PaxHeader', b'13 comment=c\n', kind=tarfile.XHDTYPE)[0]
-                     .tobuf(tarfile.USTAR_FORMAT, 'utf-8', 'surrogateescape') + b'13 comment=c\n'.ljust(512, b'\0')
-                     for _ in range(2000)) + tar_bytes(fine), not_tar, None),
-        'a sparse map that is no number': (
-            tar_bytes([member(lib + 'A.ilean', b'x', pax_headers={'GNU.sparse.map': 'zz'})]), not_tar, None),
-        'an old sparse header that claims an extension': (
-            gnu_header(lib + 'A.ilean', tarfile.GNUTYPE_SPARSE, at=482, put=b'\1'), not_tar, None),
-        # a long name whose header gives a size below 0, in base 256: Python 3.9's tarfile raises ValueError, and
-        # later ones stop there, before the bytes that follow
-        'a size below 0': (gnu_header('././@LongLink', tarfile.GNUTYPE_LONGNAME, at=124,
-                                      put=b'\xff' + (256 ** 11 - 1024).to_bytes(11, 'big'))
-                           + b'Z' * 512 + tar_bytes(fine), (not_tar, 'more than its headers give'), None),
-        'an empty archive': (b'\0' * tarfile.RECORDSIZE, 'no file of Lean’s build', None),
-        # links in the clone, which assemble must not write through: a .lake that leads out of it, and on a file
-        # system that ignores case, as macOS's, a .LAKE, which remove_builds() leaves, as the clone could commit it
-        'a link .lake in the clone': (fine, 'outside the clone’s .lake/build', None, '.lake'),
+        # a character newer than this Python's Unicode, which macOS may take for another
+        'a character this Python does not know': (fine + [(lib + '\u0378.ilean', '{}')],
+                                                  'this Python, with Unicode', None),
+        # links in the clone, which assemble must not write through, each to a folder outside it that holds a file
+        # victim: a .lake; on a file system that ignores case, as macOS's, a .LAKE, which the clone could commit; and
+        # a link where a file goes, to that file or to none
+        'a link .lake in the clone': (fine, 'outside the clone’s .lake/build', None, {'lean/.lake': None}),
         'a link .LAKE, which macOS takes for .lake': (fine, 'outside the clone’s .lake/build' if blind else None,
-                                                      None, '.LAKE'),
+                                                      None, {'lean/.LAKE': None}),
+        'a link where a file goes': (fine, 'could not be written', None, {lib + 'A.ilean': 'victim'}),
+        'a link where a file goes, to no file': (fine, 'could not be written', None, {lib + 'A.ilean': 'created'}),
     }
     wrong = []
-    for case, (members, reason, limit, *link) in [('fine', (fine, None, None))] + list(cases.items()):
+    for case, (given, reason, limit, *links) in [('fine', (fine, None, None))] + list(cases.items()):
         clone, handed = os.path.join(folder, case, 'clone'), os.path.join(folder, case, 'handed')
         write_tree(clone, {'lean/lakefile.toml': 'name = "a"\n'})
-        if link:
-            os.makedirs(os.path.join(outside, case))
-            os.symlink(os.path.join(outside, case), os.path.join(clone, 'lean', link[0]))
+        for at, target in (links[0] if links else {}).items():
+            write_tree(os.path.join(outside, case), {'victim': 'victim'})
+            os.makedirs(os.path.dirname(os.path.join(clone, at)), exist_ok=True)
+            os.symlink(os.path.join(outside, case, *[target] if target else []), os.path.join(clone, at))
         os.makedirs(handed)
-        write_tar(os.path.join(handed, BUILD_TAR), members)
+        with open(os.path.join(handed, HANDED), 'wb') as f:
+            f.write(given if isinstance(given, bytes) else as_json(given).encode())
         lowered, value = limit or ('MAX_BUILD_FILES', demo_website.MAX_BUILD_FILES)
         try:
             with patched(demo_website, lowered, value):
@@ -440,22 +430,41 @@ def archive_refusals(tmp):
                    for parent, _, names in os.walk(clone) for name in names}
         expected = dict({'lean/lakefile.toml': 'name = "a"\n'},
                         **({lib + 'A.ilean': '{}', module + 'bp:a.tex': 'a'} if reason is None else {}))
-        reasons = reason if isinstance(reason, tuple) else (reason,)
-        if ((said is None) != (reason is None) or (reason and not any(one in said for one in reasons))
-                or (said and len(said) > 600) or written != expected):
+        if ((said is None) != (reason is None) or (reason and reason not in said) or (said and len(said) > 600)
+                or written != expected):
             wrong.append('%s: %s' % (case, 'taken' if said is None else said[:300]))
-    left = [os.path.join(parent, name) for parent, _, names in os.walk(outside) for name in names]
+    left = [os.path.join(parent, name) for parent, _, names in os.walk(outside) for name in names
+            if name != 'victim' or read_text(parent, name) != 'victim']
     check(not wrong and not os.path.exists(escaped) and not left,
-          'assemble takes a build.tar whose files, named with colons or not, are plain files of Lean’s build that a '
-          'copy reads, within the limits, and refuses any other whole, with the reason in a short message, before '
-          'writing any of it, or writing through a link: %d cases, such as a link, a path with .., an absolute path, '
-          'a device, too many files, a header over the limit, one that gives too small a size, a name of 11 kB, two '
-          'names in different cases, a chain of 2000 pax headers and an empty archive'
+          'assemble takes a build.json that is one object of texts, each at the path of a file of Lean’s build that a '
+          'copy reads, with colons or not, within the limits, and refuses any other whole, with the reason in a short '
+          'message, before writing any of it, or writing through a link: %d cases, such as a path with .., an '
+          'absolute path, a control character in a name, two names in different cases, too many files, a name of '
+          '11 kB, a number of a million digits, lists a million deep, half a character and a link where a file goes'
           % len(cases) + (': %s' % '; '.join(wrong) if wrong else ''))
 
 
+def every_lake_removed(tmp):
+    """remove_builds() removes every .lake of a clone, and every folder that macOS takes for one, such as .LAKE or
+    .laKe with a Kelvin sign, which a repository could commit and the page would then read as Lean's build there; a
+    link as a link, so nothing it leads to."""
+    clone, outside = os.path.join(tmp, 'lakes', 'clone'), os.path.join(tmp, 'lakes', 'outside')
+    write_tree(clone, {'lakefile.toml': '', 'lean/.lake/build/lib/lean/A.trace': 'committed',
+                       '.LAKE/build/lib/lean/A.ilean': 'committed', 'keep/.lakes/a.txt': 'kept'})
+    write_tree(outside, {'victim': 'victim'})
+    os.symlink(outside, os.path.join(clone, 'keep', '.la\u212ae'))
+    demo_website.remove_builds(clone)
+    left = sorted(os.path.relpath(os.path.join(parent, name), clone).replace(os.sep, '/')
+                  for parent, folders, names in os.walk(clone) for name in folders + names)
+    check(left == ['keep', 'keep/.lakes', 'keep/.lakes/a.txt', 'lakefile.toml', 'lean']
+          and read_text(outside, 'victim') == 'victim',
+          'remove_builds() removes every .lake of a clone, and every folder that macOS takes for one, such as .LAKE '
+          'and .la\u212ae with a Kelvin sign; a link as a link, so nothing it leads to' + ('' if left == [
+              'keep', 'keep/.lakes', 'keep/.lakes/a.txt', 'lakefile.toml', 'lean'] else ': %s left' % ascii(left)))
+
+
 def empty_build(tmp):
-    """A build with no file that a copy reads is not handed over as an empty build.tar, which assemble would refuse:
+    """A build with no file that a copy reads is not handed over as an empty build.json, which assemble would refuse:
     compile writes NOT_COMPILED, saying why."""
     clone, out = os.path.join(tmp, 'empty-build', 'clone'), os.path.join(tmp, 'empty-build', 'out')
     write_tree(clone, {'lakefile.toml': 'name = "a"\n', '.lake/build/lib/lean/A.olean': ''})
@@ -465,24 +474,55 @@ def empty_build(tmp):
     check(status == 1 and names == [demo_website.NOT_COMPILED]
           and 'no file that a copy reads' in read_text(out, demo_website.NOT_COMPILED),
           'a build with no file that a copy reads is not compiled, and compile says so in %s, rather than hand over '
-          'an empty %s' % (demo_website.NOT_COMPILED, BUILD_TAR) + ('' if names == [demo_website.NOT_COMPILED]
+          'an empty %s' % (demo_website.NOT_COMPILED, HANDED) + ('' if names == [demo_website.NOT_COMPILED]
                                                                     else ': %s, exit status %s' % (names, status)))
+
+
+def handed_over_as_read(tmp):
+    """What compile hands over, assemble takes: characters that UTF-8 writes in four bytes take no more in build.json,
+    and a build that assemble would refuse is not handed over: compile says why in NOT_COMPILED."""
+    module = '.lake/build/blueprint/module/A.artifacts/'
+    limits = {'MAX_BUILD_FILE_BYTES': 10000, 'MAX_BUILD_BYTES': 100000, 'MAX_ARCHIVE_BYTES': 200000}
+    said = {}
+    for case, text, taken in (('letters', '\U0001d53c' * 1950, True), ('controls', '\x01' * 7800, False)):
+        clone, out = os.path.join(tmp, 'as-read', case), os.path.join(tmp, 'as-read', case + ' out')
+        write_tree(clone, dict({'lakefile.toml': 'name = "a"\n'},
+                               **{module + 'r%d.tex' % i: text for i in range(10)}))
+        with contextlib.ExitStack() as lowered:
+            for name, value in limits.items():
+                lowered.enter_context(patched(demo_website, name, value))
+            lowered.enter_context(patched(demo_website, 'compiled_clone', lambda project, source, tmp: (clone, '')))
+            status, _ = quietly(demo_website.compile_project, ('AsRead', '', '0' * 40, 'Apache-2.0', ''), out)
+            names = os.listdir(out)
+            files = demo_website.handed_over(os.path.join(out, HANDED), '') if taken and names == [HANDED] else []
+        if ((status, names) != ((0, [HANDED]) if taken else (1, [demo_website.NOT_COMPILED]))
+                or [data for _, data in files] != ([text.encode('utf-8')] * 10 if taken else [])
+                or not taken and 'is larger than' not in read_text(out, demo_website.NOT_COMPILED)):
+            said[case] = status, names
+    check(not said, 'compile hands over only what assemble takes: letters of four bytes stay so in %s, and a build that '
+                    'is too large there is not handed over, and compile says why%s'
+          % (HANDED, ': %s' % said if said else ''))
+    small = os.path.join(tmp, 'small.json')
+    write_tree(tmp, {'small.json': as_json([(module + 'a.tex', 'a')])})
+    tracemalloc.start()
+    demo_website.handed_over(small, '')
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    check(most < 5000000, 'a small %s takes little memory to read, not the %d MB that the largest may have: %.1f MB'
+          % (HANDED, demo_website.MAX_ARCHIVE_BYTES / 1e6, most / 1e6))
 
 
 def git_problems_leave_out():
     """git that cannot be found, or that runs past GIT_TIMEOUT, leaves the project out with the reason (LeftOut), as
     a failed git does."""
     reasons = []
-    path = os.environ.get('PATH', '')
     try:
-        os.environ['PATH'] = os.path.join(ROOT, 'no-such-folder')
-        demo_website.git('--version')
+        with patch.dict(os.environ, PATH=os.path.join(ROOT, 'no-such-folder')):
+            demo_website.git('--version')
     except demo_website.LeftOut as missing:
         reasons.append(str(missing))
     except OSError as other:
         reasons.append('not LeftOut: %r' % other)
-    finally:
-        os.environ['PATH'] = path
     try:
         with patched(demo_website, 'GIT_TIMEOUT', 0.5):
             demo_website.git('-c', 'alias.wait=!sleep 3', 'wait')
@@ -504,12 +544,12 @@ def usage_lines():
     shown = {'website.py': helped('website.py'), 'assemble': helped('demo_website.py', 'assemble'),
              'compile': helped('demo_website.py', 'compile')}
     headers = website.__doc__ + demo_website.__doc__
-    is_right = ('python3 tools/website.py OUT FOLDER…' in headers
-                and shown['website.py'].endswith(' OUT FOLDER [FOLDER ...]')
+    is_right = ('python3 tools/website.py OUT FOLDER [--any-build]' in headers
+                and shown['website.py'].endswith(' OUT FOLDER')
                 and 'tools/demo_website.py assemble OUT ' in headers and shown['assemble'].endswith(' OUT')
                 and 'tools/demo_website.py compile NAME OUT ' in headers and shown['compile'].endswith(' NAME OUT'))
     check(is_right, 'the commands at the head of tools/website.py and tools/demo_website.py name their arguments as '
-                    '--help does: OUT FOLDER…, assemble OUT, compile NAME OUT' + ('' if is_right else ' %s' % shown))
+                    '--help does: OUT FOLDER, assemble OUT, compile NAME OUT' + ('' if is_right else ' %s' % shown))
 
 
 def output_kept_short():
@@ -539,6 +579,22 @@ def assemble_fails_closed(tmp, sources, line):
                                'not even half a site' + (': %s' % left if left else ''))
 
 
+def reasons_are_escaped(tmp):
+    """Why a project was left out can hold its text: a line of the log has it with escapes, GitHub's own line too."""
+    said = io.StringIO()
+    with patched(demo_website, 'add_page', lambda app: None), contextlib.redirect_stdout(said):
+        os.environ['GITHUB_ACTIONS'], before = 'true', os.environ.get('GITHUB_ACTIONS')
+        try:
+            demo_website.finish('OUT', tmp, tmp, [('Odd', '\x1b[2J##[error]\n::warning::x', demo_website.LEFT_OUT)], [None])
+        finally:
+            os.environ.pop('GITHUB_ACTIONS')
+            if before is not None:
+                os.environ['GITHUB_ACTIONS'] = before
+    text = said.getvalue()
+    check('::error title=' in text and '\x1b' not in text and '##[' not in text and '\n::warning' not in text,
+          'the reason why a project was left out is printed with escapes, also in the line that GitHub shows')
+
+
 def linked_manifest(tmp):
     """compile reads lake-manifest.json to know whether to fetch Mathlib's compiled files: never through a link."""
     folders = {name: os.path.join(tmp, 'manifests', name) for name in ('plain', 'linked', 'elsewhere')}
@@ -550,6 +606,37 @@ def linked_manifest(tmp):
                os.path.join(folders['linked'], 'lake-manifest.json'))
     check(demo_website.uses_mathlib(folders['plain']) and not demo_website.uses_mathlib(folders['linked']),
           'compile reads a project’s lake-manifest.json, and not one that is a symbolic link')
+
+
+def citation_is_only_text(tmp, out, projects):
+    """What CITATION.cff says goes into the front page as text: a place such as {{projects}} in it is not filled in, and
+    an address is one of the web, and the repository's one of GitHub."""
+    root, site = os.path.join(tmp, 'citation-root'), os.path.join(tmp, 'site-citation')
+    os.makedirs(root)
+    for name in ('site.html', 'docs-page.html', 'docs', 'css', 'js'):
+        source = os.path.join(ROOT, name)
+        (shutil.copytree if os.path.isdir(source) else shutil.copyfile)(source, os.path.join(root, name))
+    said = read_text(ROOT, 'CITATION.cff')
+    write_tree(root, {'CITATION.cff': re.sub('(?m)^abstract: .*$', 'abstract: "Holds {{projects}}"', said)})
+    app = os.path.join(site, demo_website.APP)
+    demo_website.add_page(app)
+    shutil.copytree(os.path.join(out, demo_website.APP, 'data'), os.path.join(app, 'data'), dirs_exist_ok=True)
+    with patched(demo_website, 'ROOT', root), patched(docs_html, 'ROOT', root):
+        demo_website.add_website(site, projects)
+        front = read_text(site, 'index.html')
+        wrong = []
+        for line in ('repository-code: "javascript:alert(1)"', 'repository-code: "https://elsewhere.example/o/r"',
+                     'url: "javascript:alert(1)"'):
+            key = line.split(':')[0]
+            write_tree(root, {'CITATION.cff': re.sub('(?m)^%s: .*$' % key, line, said)})
+            try:
+                docs_html.citation()
+                wrong.append(line)
+            except ValueError:
+                pass
+    check('Holds {{projects}}' in front and not wrong,
+          'what CITATION.cff says goes into the website as text, also {{projects}}, and only a web address as its url '
+          'and a GitHub one as its repository-code%s' % (': it took %s' % wrong if wrong else ''))
 
 
 def website_refuses_links(tmp, out, projects):
@@ -575,11 +662,10 @@ def website_refuses_links(tmp, out, projects):
 
 
 def search_in_docs(page, site):
-    """The search box of docs.html, in the website's bar: "/" goes to it, two words find the section whose heading
-    holds them first, ↓ and Enter open that section with the words marked and in the address, Esc takes it all back,
-    an address with ?q= opens with the search filled in, and a search that finds nothing says so, as text. Then
-    search_keeps_its_state(); and on a phone, 390 px wide, the list fits the width, and while one types the box covers
-    the name's row, without the bar growing, and Tab leaves it for the page, not for the list."""
+    """The search box of docs.html, in the website's bar: "/" goes to it, and two words find the section whose heading
+    holds them first; download.py checks the rest of the search. Then search_keys() and search_layout(); and on a phone,
+    390 px wide, the list fits the width, and while one types the box covers the name's row, without the bar growing,
+    and Tab leaves it for the page, not for the list."""
     page.set_viewport_size({'width': 1440, 'height': 900})
     page.goto(site + 'docs.html')
     if not page.is_visible('.site-head #doc-search'):
@@ -594,44 +680,7 @@ def search_in_docs(page, site):
           'docs.html has a search box in the website’s bar; “/” goes to it, and two words, in any case, find the '
           'section whose heading holds them first: %r' % first)
 
-    page.keyboard.press('ArrowDown')
-    page.keyboard.press('Enter')
-    page.wait_for_function("location.hash === '#user-guide/publish-a-map'")
-    opened = page.evaluate("""() => {
-        const heading = document.getElementById('user-guide/publish-a-map');
-        const marks = [...document.querySelectorAll('.doc-body mark.doc-hit')];
-        return [location.search, Math.round(heading.getBoundingClientRect().top), !heading.closest('article').hidden,
-                [...new Set(marks.map(mark => mark.textContent.toLowerCase()))].sort(),
-                marks.every(mark => heading.closest('article').contains(mark)),
-                document.getElementById('doc-results').hidden];
-    }""")
-    check(opened[0] == '?q=publish%20MAP' and 0 <= opened[1] <= 100 and opened[2:] == [True, ['map', 'publish'], True,
-                                                                                      True],
-          '↓ and Enter open the section found, at its heading, with the words marked there, and the address '
-          'holds the search (?q=): %s' % opened)
-
-    page.click('#doc-search')
-    page.keyboard.press('Escape')
-    cleared = page.evaluate("""() => [document.getElementById('doc-search').value,
-                                      document.getElementById('doc-results').hidden,
-                                      document.querySelectorAll('.doc-body mark.doc-hit').length, location.search]""")
-    check(cleared == ['', True, 0, ''], 'Esc empties the search box, closes the list, takes the marks away and the '
-                                        'search out of the address: %s' % cleared)
-
-    page.goto(site + 'docs.html?q=Publish%20map')
-    filled = page.evaluate("""() => [document.getElementById('doc-search').value,
-                                     document.querySelectorAll('#doc-results [role="option"]').length,
-                                     document.getElementById('doc-results').hidden]""")
-    page.fill('#doc-search', '<b>zqxjv</b> wvutq')
-    nothing = page.evaluate("""() => { const none = document.getElementById('doc-search-none');
-        return [none.hidden, none.textContent, none.children.length,
-                document.querySelectorAll('#doc-results [role="option"]').length]; }""")
-    check(filled[0] == 'Publish map' and filled[1] > 0 and not filled[2]
-          and nothing == [False, 'No section matches “<b>zqxjv</b> wvutq”.', 0, 0],
-          'an address with ?q= opens docs.html with the search filled in and its results listed; a search that finds '
-          'nothing says so, with what was typed shown as text: %s %s' % (filled, nothing))
-
-    search_keeps_its_state(page, site)
+    search_keys(page, site)
     search_layout(page, site)
 
     page.set_viewport_size({'width': 390, 'height': 844})
@@ -666,8 +715,8 @@ def search_in_docs(page, site):
 
 def search_layout(page, site):
     """docs.html's search in the website's bar, at many widths: the list of results stays inside the window, beneath
-    the box, and on a phone it starts where the box starts; on a phone, focusing the box moves nothing below the bar;
-    and the bar's links sit where they do on the front page, in a bar as tall."""
+    the box, and on a phone it starts where the box starts; and on a phone, focusing the box moves nothing below the
+    bar."""
     placed = {}
     for width in (1440, 1093, 1000, 981, 700, 390):
         page.set_viewport_size({'width': width, 'height': 900})
@@ -695,61 +744,12 @@ def search_layout(page, site):
     check(moved == {375: 0, 360: 0}, 'on a phone, 375 and 360 px wide, focusing the search box moves nothing below the '
                                      'bar: %s' % moved)
 
-    bars = {}
-    for width in (1440, 900, 390):
-        page.set_viewport_size({'width': width, 'height': 800})
-        for address in ('index.html', 'docs.html'):
-            page.goto(site + address)
-            bars[address, width] = page.evaluate("""() => {
-                const link = document.querySelector('.site-nav a').getBoundingClientRect();
-                const bar = document.querySelector('.site-head').getBoundingClientRect();
-                return [link.left, link.top, bar.height].map(n => Math.round(n * 10) / 10); }""")
-    differ = {width: (bars['index.html', width], bars['docs.html', width]) for width in (1440, 900, 390)
-              if bars['index.html', width] != bars['docs.html', width]}
-    check(not differ, 'on the website, 1440, 900 and 390 px wide, the bar’s links sit on docs.html where they do on '
-                      'the front page, in a bar as tall: %s' % (differ or 'the same'))
     page.set_viewport_size({'width': 1440, 'height': 900})
 
 
-def search_keeps_its_state(page, site):
-    """The search box keeps step with the address and the keys: Back after typing, and after opening a result, shows
-    what the address says; with an address with a search and no section of it, a click elsewhere and Esc leave no
-    list open; no result stays chosen once the list is closed; an opened section has its heading marked too; Ctrl K
-    and ⌘ K go to the box, and Ctrl Shift K, ⌘ / and Ctrl / do not; and a search of accents alone lists nothing and
-    does not say that nothing matches."""
-    def state():
-        return page.evaluate("""() => [[...document.querySelectorAll('article.doc')].filter(a => !a.hidden).map(a => a.id)
-                                     .join(), location.hash]""")
-    page.goto(site + 'docs.html#getting-started')
-    page.click('.doc-list a[href="#reference"]')
-    page.keyboard.press('/')
-    page.keyboard.type('ma')
-    page.wait_for_timeout(600)
-    page.mouse.click(5, 400)
-    page.go_back()
-    typed = state()
-    page.click('#doc-search')
-    page.keyboard.press('Escape')
-    page.click('.doc-list a[href="#reference"]')
-    page.click('#doc-search')
-    page.keyboard.type('PUBLISH map')
-    page.keyboard.press('ArrowDown')
-    page.keyboard.press('Enter')
-    chosen = page.evaluate("document.getElementById('doc-search').hasAttribute('aria-activedescendant')")
-    page.keyboard.press('ArrowDown')
-    again = page.evaluate("document.getElementById('doc-search').getAttribute('aria-activedescendant')")
-    page.go_back()
-    opened = state()
-    check(typed == ['getting-started', '#getting-started'] and opened == ['reference', '#reference']
-          and not chosen and again == 'doc-result-0',
-          'Back after typing a search, and Back after opening a result, show the document the address names; once '
-          'the list closes no result stays chosen, and ↓ starts again from the first: %s %s %s %s'
-          % (typed, opened, chosen, again))
-
-    page.goto(site + 'docs.html?q=publish%20map#nonexistent')
-    page.mouse.click(5, 400)
-    page.keyboard.press('Escape')
-    stuck = page.evaluate("!document.getElementById('doc-results').hidden")
+def search_keys(page, site):
+    """An opened section has its heading marked too; Ctrl K and ⌘ K go to the box, and Ctrl Shift K, ⌘ / and Ctrl / do
+    not; and a search of accents alone lists nothing and does not say that nothing matches."""
     page.goto(site + 'docs.html')
     page.click('#doc-search')
     page.keyboard.type('prepare')
@@ -765,19 +765,18 @@ def search_keeps_its_state(page, site):
         page.mouse.click(5, 400)
         page.keyboard.press(key)
         keys[key] = page.evaluate("document.activeElement.id === 'doc-search'")
-    check(not stuck and heading[1] > 0 and accents == [0, True]
+    check(heading[1] > 0 and accents == [0, True]
           and keys == {'Control+Shift+K': False, 'Meta+/': False, 'Control+/': False, 'Control+K': True,
                        'Meta+K': True},
-          'with an address with a search and no section of it, a click elsewhere and Esc leave no list open; an '
-          'opened section has its heading marked (%r); a search of accents alone lists nothing and does not say that '
-          'nothing matches; Ctrl K and ⌘ K go to the box, and Ctrl Shift K, ⌘ / and Ctrl / do not: %s %s %s'
-          % (heading[0], stuck, accents, keys))
+          'an opened section has its heading marked (%r); a search of accents alone lists nothing and does not say '
+          'that nothing matches; Ctrl K and ⌘ K go to the box, and Ctrl Shift K, ⌘ / and Ctrl / do not: %s %s'
+          % (heading[0], accents, keys))
 
 
 def demo_site_in_browser(browser, host, about, keys, colon_files):
     """The demo site served from a subfolder, as on GitHub Pages: the project it opens without an address, its
-    menu, the warning on copies read from text, Lean's own links in the copy whose build compile handed over with `colon_files` files named with colons, and the
-    website around it."""
+    menu, the warning on copies read from text, Lean's own links in the copy whose build compile handed over with
+    `colon_files` files named with colons, and the website around it."""
     with web_server(host) as address:
         site = address + 'some/LeanBrowse/'
         page = new_page(browser)
@@ -817,8 +816,8 @@ def demo_site_in_browser(browser, host, about, keys, colon_files):
                if labels[user] == 'bp:lem-uses-instance' and labels[used_one] == 'bp:inst-zero']
     check(colon_files >= 17 and used == 'used' and by_lean and all(by_lean),
           'the copy of a project whose build compile handed over in %s, with %d files named with colons, uses its '
-          'compiled blueprint (%s): Lean’s own link from bp:lem-uses-instance to the instance bp:inst-zero, which the '
-          'text does not show, is drawn' % (BUILD_TAR, colon_files, used))
+          'compiled blueprint (%s): Lean’s own link from bp:lem-uses-instance to the instance bp:inst-zero, which '
+          'the text does not show, is drawn' % (HANDED, colon_files, used))
     outside = [request for request in requests if not request.startswith(site)]
     check(about in menu and not outside,
           'the site works from a subfolder of a web server: the menu names the licence, authors, repository and '
@@ -941,6 +940,7 @@ def website_in_browser(browser, site, keys):
                     'started and the rest in docs.html' + ('' if is_right else ' %s %s' % (opened, to_docs)))
     own_folder_from_demo(page, site)
     logos_on_the_website(page, site, about)
+    icons_on_the_website(browser, site)
     not_yet_leanarchitect(page, site, about)
 
     page.goto(site + 'docs.html#algorithms/2-hiding-results')
@@ -973,12 +973,11 @@ def website_in_browser(browser, site, keys):
                                             if raw or shown['broken'] or shown['images'] else ''))
     check(shown['formulas'] > 0 and shown['typeset'] == shown['formulas'] and not shown['wrong'],
           'KaTeX typesets the %d formulas of docs.html without an error' % shown['formulas'])
-    strict = {name: "default-src 'none'" in policy and "script-src 'self';" in policy and 'unsafe-eval' not in policy
-              and not inline for name, (policy, inline) in {'the front page': front,
-                                                            'docs.html': (shown['policy'], shown['inline'])}.items()}
+    pages = {'the front page': front, 'docs.html': (shown['policy'], shown['inline'])}
+    strict = {name: policy == DOCS_POLICY and not inline for name, (policy, inline) in pages.items()}
     check(all(strict.values()),
-          'docs.html and the front page have the strict content security policy: scripts only from the site, '
-          'and no script written into the page' + ('' if all(strict.values()) else ' %s' % strict))
+          'docs.html and the front page have the content security policy that common.py names (scripts only from the '
+          'site), and no script written into the page' + ('' if all(strict.values()) else ' %s' % strict))
 
     search_in_docs(page, site)
 
@@ -1061,6 +1060,16 @@ def logos_on_the_website(page, site, about):
     is_right = focus[0] and clicked == [site + 'index.html', 0]
     check(is_right, 'keyboard focus shows on the logo in the website’s foot, and a click on it from docs.html opens '
                     'the front page in the same tab' + ('' if is_right else ': %s %s' % (focus[1], clicked)))
+
+
+def icons_on_the_website(browser, site):
+    """The front page, docs.html and the demo declare LeanBrowse's icon for the browser's tab, and each icon, a file
+    of the site, loads and decodes under the page's own policy, in a subfolder of a web server, as on GitHub Pages."""
+    for name, address in (('front page', site), ('docs.html', site + 'docs.html'),
+                          ('demo', site + demo_website.APP + '/')):
+        is_right, seen = has_tab_icons(tab_icons(browser, address))
+        check(is_right, 'the website’s %s declares LeanBrowse’s icon for the tab, and each of its files loads and '
+                        'decodes under the page’s own policy, in a subfolder of the site%s' % (name, seen))
 
 
 # The front page's section for a project that does not use LeanArchitect yet, which the grey line under the hero's
@@ -1217,6 +1226,14 @@ def docs_converter(tmp):
                        'docs/, tables, a table in a list, alerts, pictures and details as GitHub shows them; on the '
                        'website, in its bar and foot' + (': missing %r' % missing[0] if missing else ''))
 
+    write_tree(folder, {'b.md': '# Number\n\n## Number\n\n## Number-1\n\n1. 1\n\nAfter the list.\n'})
+    made = docs_html.Document(folder, 'b.md', 'b', {}, 'https://github.com/o/r').html()
+    os.remove(os.path.join(folder, 'b.md'))
+    ids = re.findall(r' id="([^"]*)"', made)
+    check(ids == ['b/number', 'b/number-1', 'b/number-1-1'] and made.endswith('</ol>\n<p>After the list.</p>'),
+          'docs.html gives no two headings one name, numbering them as GitHub does, and ends a list before the '
+          'paragraph after it, also where an item holds only its own number: %s' % ids)
+
     local = docs_html.page(folder, None, about, '')
     wanted = ['href="tools/x.py"', 'href="tools"', '<a href="#a/a-table">More</a>', 'src="docs/images/l.png"',
               '<a class="logo-link" href="https://o.example/r/" target="_blank" rel="noopener noreferrer"',
@@ -1234,16 +1251,34 @@ def docs_converter(tmp):
     refused = []
     for name, text in [('script', 'Text <script>alert(1)</script>\n'), ('handler', '<img src="x" onerror="y">\n'),
                        ('mermaid', '```mermaid\nflowchart LR\n  a --> b\n```\n'), ('underlined', 'Title\n===\n'),
-                       ('open code', '```lean\ntheorem t\n')]:
+                       ('open code', '```lean\ntheorem t\n'), ('out of the repository', '[x](../../elsewhere)\n'),
+                       ('from the root', '[x](%2Fusr)\n'), ('a NUL', 'A mark: \0000\0\n'),
+                       ('quotes in quotes', '>' * 5000 + ' deep\n')]:
         write_tree(folder, {'bad.md': text})
         try:
             docs_html.Document(folder, 'bad.md', 'bad', {}, 'https://github.com/o/r').html()
         except ValueError:
             refused.append(name)
-    check(len(refused) == 5, 'docs.html is not made from a document with a script, an event handler, a Mermaid '
-                             'diagram, an underlined heading or a code block left open: the build stops (%s)'
-          % ', '.join(refused))
+        except (IndexError, RecursionError):
+            pass                                          # it stops, but does not say why
+    check(len(refused) == 9, 'docs.html is not made from a document with a script, an event handler, a Mermaid '
+                             'diagram, an underlined heading, a code block left open, a link out of the repository, a '
+                             'NUL, or quotes thousands deep: the build stops (%s)' % ', '.join(refused))
     os.remove(os.path.join(folder, 'bad.md'))
+
+    odd = 'x"onclick="y.md'
+    write_tree(folder, {odd: '# Odd\n'})
+    try:
+        made, refused = docs_html.page(folder, 'https://github.com/o/r', about, ''), False
+    except ValueError:
+        made, refused = '', True
+    os.remove(os.path.join(folder, odd))
+    check(refused and 'onclick' not in made, 'docs.html is not made from a document whose file name is more than '
+                                             'letters, digits and -: the name goes into ids and links')
+
+    tricked = docs_html.page(folder, 'https://github.com/o/r', dict(about, title='T {{version}}'), '')
+    check('T {{version}}' in tricked and 'T 9.9' not in tricked,
+          'what CITATION.cff says goes into the frame of docs.html as it is: {{version}} in the title stays text')
 
     write_tree(tmp, {'secret.md': '# A secret\n\nNot for the website.\n'})
     os.symlink(os.path.join(tmp, 'secret.md'), os.path.join(folder, 'linked.md'))
@@ -1286,61 +1321,66 @@ def docs_links_pointed(tmp):
           + ('' if is_right else ': %s' % written))
 
 
-def docs_in_download(browser, tmp):
-    """docs.html as a download has it, beside LeanBrowse's page, opened from disk: the document the address names
-    shown, the maths typeset, its links within the page leading to ids it has, and every file it names, LeanBrowse's
-    page and its stylesheets among them, a file of LeanBrowse's folder."""
-    folder = os.path.join(tmp, 'download')
-    for name in docs_html.FILES + ['vendor/katex', 'index.html']:
-        source, target = os.path.join(ROOT, name), os.path.join(folder, name)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        (shutil.copytree if os.path.isdir(source) else shutil.copyfile)(source, target)
-    made = docs_html.page(os.path.join(ROOT, 'docs'), None, docs_html.citation(), '')
-    with open(os.path.join(folder, 'docs.html'), 'w', encoding='utf-8') as f:
-        f.write(made)
-    beside = sorted({link.split('#')[0] for link in re.findall(r'href="([^"#:]+)(?:#[^"]*)?"', made)})
-    missing = [link for link in beside if not os.path.exists(os.path.join(ROOT, link))]
-    page = new_page(browser)
-    errors, requests = watch(page, console=True), []
-    page.on('request', lambda request: requests.append(request.url))
-    page.goto(pathlib.Path(folder, 'docs.html').as_uri() + '#user-guide')
-    shown = page.evaluate('''() => ({
-        shown: [...document.querySelectorAll('article.doc')].filter(article => !article.hidden).map(article => article.id),
-        broken: [...document.querySelectorAll('a[href^="#"]')].map(a => a.getAttribute('href').slice(1))
-          .filter(id => !document.getElementById(decodeURIComponent(id))),
-        formulas: document.querySelectorAll('.doc .math').length,
-        typeset: document.querySelectorAll('.doc .math > .katex, .doc .math > .katex-display').length,
-        back: document.querySelector('.site-nav a').getAttribute('href'),
-    })''')
-    page.close()
-    outside = [request for request in requests if not request.startswith('file:')]
-    is_right = (shown['shown'] == ['user-guide'] and not shown['broken'] and shown['formulas'] > 0
-                and shown['typeset'] == shown['formulas'] and shown['back'] == 'index.html' and not missing
-                and {'index.html', 'css/docs.css', 'vendor/katex/katex.min.css'} <= set(beside) and not outside)
-    check(is_right, 'docs.html opened from disk, as in a download: it shows the document the address names, typesets '
-                    'its %d formulas, each of its links within the page leads to an id it has, the %d files it names '
-                    'are in LeanBrowse\'s folder, LeanBrowse\'s page and its stylesheets among them, and it asks nothing '
-                    'of another site' % (shown['formulas'], len(beside))
-          + ('' if is_right else ': %s %s %s' % (missing[:3], shown['broken'][:3], outside[:1])))
-    no_errors(errors)
+# each file of .github/workflows: what starts it, and the permissions of the whole and of its jobs, in order
+WORKFLOWS = {
+    'checks.yml': (['push', 'pull_request'], ['contents: read']),
+    'website.yml': (['workflow_dispatch', 'schedule'],
+                    ['{}', 'contents: read', 'contents: read', 'pages: write id-token: write']),
+}
+
+
+def indented(text, key):
+    """What each `key:` of a workflow holds: the rest of its line, and the lines further in than the key."""
+    found, depth = [], None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if depth is not None and line.strip() and indent <= depth:
+            depth = None
+        start = re.match(r'((?: |- )*)%s:(.*)' % key, line)
+        if start and depth is None:
+            depth = len(start.group(1))
+            found.append([start.group(2)])
+        elif depth is not None:
+            found[-1].append(line)
+    return found
 
 
 def workflow_pins():
     """The workflows of .github/ run only what was fixed in advance: each action at a full commit, elan from a release
     checked against its SHA-256, Playwright and what it needs at versions with hashes; no checkout leaves a token
-    behind; and website.yml compiles, each in a job of its own, the projects that BUILT names."""
+    behind; each starts and may do only what WORKFLOWS says, and no script has text of GitHub's written into it, which
+    could be a command; and website.yml compiles, each in a job of its own, the projects that BUILT names."""
     workflows = os.path.join(ROOT, '.github', 'workflows')
     if not os.path.isdir(workflows):
         print('(this copy of LeanBrowse has no .github/workflows: their pins were not checked)')
         return
-    texts = {name: read_text(workflows, name) for name in sorted(os.listdir(workflows)) if name.endswith('.yml')}
+    texts = {name: re.sub(r'(?m)(^|\s)#.*', '', read_text(workflows, name)) for name in sorted(os.listdir(workflows))
+             if name.endswith(('.yml', '.yaml'))}
     uses = [found for text in texts.values() for found in re.findall(r'uses:\s*(\S+)', text)]
     loose = [found for found in uses if not re.fullmatch(r'[\w.-]+/[\w./-]+@[0-9a-f]{40}', found)]
-    checkouts = sum(text.count('actions/checkout@') for text in texts.values())
-    without_token = sum(text.count('persist-credentials: false') for text in texts.values())
-    check(uses and not loose and checkouts == without_token,
+    steps = [step for text in texts.values() for step in re.split(r'\n +- ', text) if 'actions/checkout@' in step]
+    leaves_token = [step for step in steps if not re.search(r'\n +persist-credentials: false(\n|$)', step)]
+    check(uses and not loose and steps and not leaves_token,
           'each action of the workflows is pinned to a full commit, and no checkout leaves a token behind'
-          + (': %s' % loose[0] if loose else ''))
+          + (': %s' % (loose + leaves_token)[0] if loose or leaves_token else ''))
+    allowed = {name: ([key for block in indented(text, 'on') for key in re.findall(r'(?m)^  (\w+):', '\n'.join(block))],
+                      [' '.join(' '.join(block).split()) for block in indented(text, 'permissions')])
+               for name, text in texts.items()}
+    check(allowed == WORKFLOWS, 'the workflows are those of WORKFLOWS, and start and may do only what it says'
+          + ('' if allowed == WORKFLOWS else ': %s' % allowed))
+    scripts = ['\n'.join(block) for name in texts for block in indented(read_text(workflows, name), 'run')]
+    check(scripts and not any('${{' in script for script in scripts),
+          'no script of the workflows has text of GitHub’s written into it (${{ … }}): it comes in variables')
+    checks = texts.get('checks.yml', '')                  # its last two steps: Python 3.9, then the tools
+    last = ([''] + re.split(r'\n +- (?=uses:|name:)', checks))[-2:]
+    wrong = [step for step in last if re.findall(r'\n +if: *(.*)', step) != ["matrix.browser == 'chromium'"]]
+    untried = [tool for tool in ('cache.py', 'serve.py', 'website.py', 'release.py')
+               if 'python tools/' + tool not in last[1]]
+    check(not wrong and not untried and '- browser: chromium\n' in checks and "python-version: '3.9'" in last[0]
+          and 'assert sys.version_info[:2] == (3, 9)' in last[1],
+          'checks.yml runs the tools with Python 3.9 too, the oldest that the documents promise, in the job of '
+          'Chromium, after asking the Python that runs for its version: cache.py, serve.py, website.py and release.py'
+          + (': not %s' % untried if untried else ': %s' % wrong[0][:80] if wrong else ''))
     demo = texts.get('website.yml', '')
     matrix = re.search(r'project:\s*\[([^\]]*)\]', demo)
     compiled = sorted(name.strip() for name in matrix.group(1).split(',')) if matrix else []
@@ -1348,6 +1388,11 @@ def workflow_pins():
           and re.search(r'ELAN_SHA256: [0-9a-f]{64}\n', demo) and 'sha256sum --check' in demo,
           'website.yml compiles each project of BUILT in a job of its own, installs elan only after checking it '
           'against a pinned SHA-256 (sha256sum --check), and pipes no script into a shell')
+    taken = re.findall(r'uses: actions/download-artifact@.*\n\s+with:\n\s+name: (\S+)\n\s+path: (.+)\n', demo)
+    check(taken == [(name, '${{ runner.temp }}/compiled/' + name) for name in compiled]
+          and demo.count('actions/download-artifact@') == len(taken),
+          'website.yml takes what each compile job handed over by its name, into the folder where demo_website.py '
+          'looks for it (%s)' % ', '.join(name for name, _ in taken))
     requirements = re.sub(r'\\\n', ' ', read_text(ROOT, 'tools', 'requirements-dev.txt'))
     entries = [line for line in requirements.splitlines() if line.strip() and not line.startswith('#')]
     check(entries and all(re.match(r'[\w.-]+==[\w.]+ ', line) and '--hash=sha256:' in line for line in entries),

@@ -7,8 +7,8 @@
 This makes OUT/LeanBrowse-v<version>/ and OUT/LeanBrowse-v<version>.zip, with the version that CITATION.cff gives,
 and stops if either is there already. With --sources it puts into OUT, new or empty, the files of the public
 repository instead (sources()): the same files with their links to the Markdown and no docs.html, the files that make
-the download, the website's files, .github/workflows/checks.yml and .gitignore: what a clone of it holds, and none
-of the owner's files, which git ignores. Only the download and the website are made into HTML.
+the download, the website's files, checks.yml, the form for reporting a problem and .gitignore: what a clone of it
+holds, and none of the owner's files, which git ignores. Only the download and the website are made into HTML.
 
 The package holds the files that GOES_IN lists, and nothing else of LeanBrowse's folder: not the website's own files,
 nor the owner's (research/, docs/codebase.html, tools/layout_metrics.py), nor those of a clone, such as .git. Each
@@ -37,11 +37,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 import zipfile
 
 import docs_html
-from website import own_path
+from cache import own_path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))    # the folder that holds index.html
 
@@ -64,9 +65,9 @@ MADE_LATER = {'data/index.js'}
 DOCS = 'docs.html'                                     # the documents as one page, beside index.html
 # what makes the package without going in: it too must be as committed, or docs.html is made by unrecorded code
 MAKERS = ['tools/release.py', 'tools/docs_html.py', 'docs-page.html']
-# what the public repository holds beside the download's files and MAKERS (see sources()): the checks' workflow,
-# .gitignore, and the website's files, which make the website and never go into a download
-REPOSITORY_ONLY = ['.github/workflows/checks.yml', '.gitignore',
+# what the public repository holds beside the download's files and MAKERS (see sources()): the checks' workflow, the
+# form for reporting a problem, .gitignore, and the website's files, which make the website and never go into a download
+REPOSITORY_ONLY = ['.github/workflows/checks.yml', '.github/ISSUE_TEMPLATE/problem.md', '.gitignore',
                    'site.html', 'css/site.css', 'tools/demo_website.py', 'tools/checks/demo_site.py',
                    '.github/workflows/website.yml']
 # a text of the page's that still leads to a document's Markdown, as 'docs/user-guide.md': point_to_docs missed it
@@ -114,7 +115,7 @@ def files_of(entries):
 
 
 def only_plain_files(error):
-    """website.own_path()'s message that a file is a symbolic link, said of a download."""
+    """cache.own_path()'s message that a file is a symbolic link, said of a download."""
     return str(error).rsplit(':', 1)[0] + ': a download holds only plain files'
 
 
@@ -125,9 +126,11 @@ def untracked(names, root=ROOT):
 
 
 def changed(names, root=ROOT):
-    """Those of `names`, files of the folder `root`, LeanBrowse's, that differ from its last commit."""
+    """Those of `names`, files of the folder `root`, LeanBrowse's, that differ from its last commit, and every file
+    that has gone since: `names` are read from the folder, so they cannot hold one."""
     differ = listed_by_git(root, 'diff', '--name-only', '-z', 'HEAD')
-    return [name for name in names if name in differ]
+    gone = listed_by_git(root, 'diff', '--name-only', '--no-renames', '--diff-filter=D', '-z', 'HEAD')
+    return [name for name in names if name in differ] + sorted(gone.difference(names))
 
 
 def listed_by_git(root, *arguments):
@@ -200,8 +203,8 @@ def about():
 
 def package(out, as_is=False):
     """Put the package together in `out`, check it, and return its folder, OUT/LeanBrowse-v<version>. It is made
-    under another name first, and named so only once it is right. `as_is`: take the files as they are, whether
-    committed or not, as the checks do with work not yet committed."""
+    in a new folder of its own in `out` first, and named so only once it is right. `as_is`: take the files as they
+    are, whether committed or not, as the checks do with work not yet committed."""
     folder = package_folder(out)
     if os.path.exists(folder):
         raise Refused('%s exists already: give another OUT, or remove it first' % folder)
@@ -209,9 +212,9 @@ def package(out, as_is=False):
     needed = [name for name in files_of(docs_html.FILES) if name not in listed]   # what docs.html needs beside it
     if not as_is:
         only_committed(listed + needed + MAKERS)
-    making = folder + '.part'
-    shutil.rmtree(making, ignore_errors=True)
-    try:
+    os.makedirs(out, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.making-', dir=out) as tmp:
+        making = os.path.join(tmp, 'package')
         copy_files(listed + needed, making)
         try:
             text = docs_html.page(own_path(ROOT, 'docs'), None, about(), '')
@@ -222,8 +225,6 @@ def package(out, as_is=False):
             raise Refused('docs.html cannot be made: %s' % e) from None
         verify(making, listed + needed + [DOCS], addresses)
         os.rename(making, folder)
-    finally:
-        shutil.rmtree(making, ignore_errors=True)
     return folder
 
 
@@ -337,9 +338,9 @@ def broken(held, page, address, page_at):
 
 def zip_folder(folder, archive):
     """Zip `folder` into `archive`, each file under the folder's own name, so that it unzips into that folder."""
-    making = archive + '.part'
     top = os.path.basename(folder)
-    try:
+    with tempfile.TemporaryDirectory(prefix='.making-', dir=os.path.dirname(archive) or '.') as tmp:
+        making = os.path.join(tmp, 'zip')
         with zipfile.ZipFile(making, 'w', zipfile.ZIP_DEFLATED, strict_timestamps=False) as zipped:
             for parent, folders, names in os.walk(folder):
                 folders.sort()
@@ -347,9 +348,6 @@ def zip_folder(folder, archive):
                     path = os.path.join(parent, name)
                     zipped.write(path, top + '/' + os.path.relpath(path, folder).replace(os.sep, '/'))
         os.rename(making, archive)
-    finally:
-        if os.path.exists(making):
-            os.remove(making)
 
 
 def main(argv=None):

@@ -13,10 +13,11 @@ test('unfinished: sorry, admit or sorry_using in the code; not in comments, stri
     tagged('withSorryUsing', 'sorry_using [withSorry]'),
     tagged('inComment', '-- sorry\n  /- admit -/\n  trivial'),
     tagged('inString', 'have _ : String := "sorry"\n  trivial'),
+    tagged('quoted', 'have «sorry» : True := trivial\n  exact «sorry»'),
     tagged('otherNames', 'have h_sorry : True := trivial\n  exact sorry_free h_sorry'),
   ].join(''))]);
   assert.deepEqual(p.nodes.map(n => [n.id, n.hasSorry]), [['withSorry', true], ['withAdmit', true],
-    ['withSorryUsing', true], ['inComment', false], ['inString', false], ['otherNames', false]]);
+    ['withSorryUsing', true], ['inComment', false], ['inString', false], ['quoted', false], ['otherNames', false]]);
   assert.deepEqual(result(p, 'withAdmit').unfinishedBy, [], 'its own code');
 });
 
@@ -67,6 +68,14 @@ axiom tagged : True
 `)]);
   assert.deepEqual(p.nodes.map(n => [n.id, n.assumes]), [['usesIt', ['choice']], ['above', []], ['directly', ['choice']], ['tagged', []]]);
   assert.deepEqual(G.build(p).progress, ['resting', 'resting', 'resting', 'assumed'], 'and so does what uses it');
+});
+
+test('a result is never finished when one of the declarations with its label is an axiom, in either order', () => {
+  const parts = ['theorem t : True := trivial', 'axiom bad : False'].map(code => '@[blueprint "same"] ' + code + '\n');
+  for (const [order, progress] of [[parts, 'resting'], [[...parts].reverse(), 'assumed']]) {
+    const p = P.parseProject([lean('A.lean', order.join('') + '@[blueprint "user"] theorem user : False := bad\n')]);
+    assert.deepEqual([p.nodes.map(n => n.id), G.build(p).progress], [['same', 'user'], [progress, 'resting']]);
+  }
 });
 
 test('a link that is only a guess does not make a result unfinished', () => {

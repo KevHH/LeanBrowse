@@ -11,8 +11,8 @@ import os
 import re
 import tempfile
 
-from checks.common import (ask, check, long_messages, messages_are_short, no_errors, open_folder, open_page,
-                           screenshot, write_tree)
+from checks.common import (ask, check, long_messages, messages_are_short, no_errors, open_files, open_folder,
+                           open_page, screenshot, write_tree)
 
 PROJECT = {
     'Progress.lean': 'import Progress.Basic\n',
@@ -87,10 +87,7 @@ def progress_checks(browser, url, shots):
     page, errors = open_page(browser, url)
     ask(page, 'forgetChoices')
     ask(page, 'watchMacros')
-    with tempfile.TemporaryDirectory() as tmp:
-        folder = os.path.join(tmp, 'Progress')
-        write_tree(folder, PROJECT)
-        open_folder(page, folder)
+    open_files(page, 'Progress', PROJECT)
     macros = ask(page, 'macrosUsed') or {}
     check(any('half' in name for name in macros), "the page hands the project's LaTeX macros to the typesetter (%s)"
           % sorted(macros))
@@ -109,6 +106,8 @@ def progress_checks(browser, url, shots):
     page.close()
     long_lists(browser, url)
     rests_on_a_cycle(browser, url)
+    results_outside_chapters(browser, url)
+    outside_and_chapters(browser, url)
     folded_lists(browser, url)
     link_in_a_title(browser, url)
 
@@ -142,8 +141,8 @@ UNCONFIRM = '''() => { const { project, graph } = LeanBrowse.state, at = label =
 
 def start_panel(page, long):
     """`long`: the set that long_messages() adds to, in each state."""
-    starts = page.locator('.welcome h3:has-text("Good places to start") + .links a').all_text_contents()
-    check(starts and 'done_' in starts[0], 'good places to start: what the outline places comes first (%s)'
+    starts = page.locator('.welcome h3:has-text("Final results") + .links a').all_text_contents()
+    check(starts and 'done_' in starts[0], 'final results: what the outline places comes first (%s)'
           % ', '.join(starts))
 
     check('such as instances, can be missing' in ask(page, 'text', '.welcome'),
@@ -154,13 +153,13 @@ def start_panel(page, long):
     ask(page, 'fakeStats', {'guessedEdges': 3, 'compiledBlueprint': 'used', 'latexOnly': 40})
     notes = ask(page, 'text', '.welcome')
     check('3 links are guesses' in notes and 'checked against the blueprint that LeanArchitect compiled' in notes
-          and '1 link is not in that blueprint: it says “not in Lean’s own graph”' in notes
+          and '1 link is not in that blueprint, and is marked “not in Lean’s own graph”' in notes
           and '40 statements are written only in LaTeX' in notes and 'can be missing' not in notes,
           'the start panel says how many links are guesses, that they were checked against the compiled blueprint '
           '(which has the instances), how many are not in that blueprint, and how many statements are not drawn')
     long.update(long_messages(page))
     ask(page, 'fakeStats', {'guessedEdges': 1})
-    check('1 link is a guess, matched by spelling only: it says “likely”.' in ask(page, 'text', '.welcome'),
+    check('1 link is a guess, matched by spelling only, and is marked “likely”.' in ask(page, 'text', '.welcome'),
           'and of a single guess, that it says “likely”')
     from_text_warning(page, 'used')
     page.evaluate(UNCONFIRM % '&= ~256')
@@ -168,7 +167,7 @@ def start_panel(page, long):
     notes = ask(page, 'text', '.welcome')
     check('out of date, and not used: some Lean files are newer' in notes
           and 'Delete the folder .lake/build/blueprint. In the project’s folder, run: lake build :blueprint Then '
-              'open the folder again.' in ' '.join(notes.split()),
+              'choose “Open a folder…” again.' in ' '.join(notes.split()),
           'and when that blueprint is out of date by the dates of its files, what makes Lake write it all again')
     long.update(long_messages(page))
     from_text_warning(page, 'stale')
@@ -190,7 +189,29 @@ def start_panel(page, long):
           'were checked against it')
     long.update(long_messages(page))
     from_text_warning(page, 'partial')
-    ask(page, 'fakeStats', {'guessedEdges': 0, 'compiledBlueprint': 'none', 'latexOnly': 0,
+    ask(page, 'fakeStats', {'compiledStale': {'modules': ['A'], 'byDates': False, 'isIncomplete': True}})
+    notes = ' '.join(ask(page, 'text', '.welcome').split())
+    check('is incomplete, and not used, for 1 Lean file: files of some results are missing or cut short.' in notes
+          and 'Delete the folder .lake/build/blueprint.' in notes,
+          'and when it lacks files, it says so, and what makes Lake write it all again')
+    long.update(long_messages(page))
+    ask(page, 'fakeStats', {'compiledBlueprint': 'stale', 'uncompiled': ['New.lean']})
+    check('1 Lean file with results: New.lean.' in ask(page, 'text', '.welcome'),
+          'when none of it is used, the start panel also names the files with results that are not in it')
+    ask(page, 'fakeStats', {'compiledBlueprint': 'partial', 'compiledStale': {'modules': [], 'byDates': False},
+                            'uncompiled': ['A/B<i>.lean']})
+    alone = ' '.join(ask(page, 'text', '.welcome').split())
+    ask(page, 'fakeStats', {'compiledStale': {'modules': ['A'], 'byDates': False},
+                            'uncompiled': ['A.lean', 'B.lean', 'C.lean', 'D.lean', 'E.lean']})
+    both = ' '.join(ask(page, 'text', '.welcome').split())
+    check('Some arrows are read from the source text' in alone and 'out of date, and' not in alone
+          and 'The compiled blueprint has no part for 1 Lean file with results: A/B<i>.lean. Lake compiles a file only '
+              'if its library imports it.' in alone
+          and 'out of date, and not used, for 1 Lean file: it has' in both
+          and 'no part for 5 Lean files with results: A.lean, B.lean, C.lean and 2 more.' in both,
+          'and when files with results are not in it, which they are, also beside files that changed')
+    long.update(long_messages(page))
+    ask(page, 'fakeStats', {'guessedEdges': 0, 'compiledBlueprint': 'none', 'latexOnly': 0, 'uncompiled': [],
                             'compiledStale': {'modules': [], 'byDates': False}})
 
 
@@ -199,11 +220,11 @@ def from_text_warning(page, compiled):
     over_views = []
     for view in ('focus', 'map'):
         page.click('#views [data-view="%s"]' % view)
-        over_views.append(page.is_visible('.tools[data-for="%s"] .from-text' % view))
+        over_views.append(page.is_visible('#view-%s .from-text' % view))
     welcome = ask(page, 'text', '.welcome')
     at = welcome.find('read from the source text, not from the compiled blueprint')
     is_warned = compiled != 'used'
-    check(over_views == [is_warned, is_warned] and (-1 < at < welcome.find('How to explore')) == is_warned,
+    check(over_views == [is_warned] * 2 and (-1 < at < welcome.find('How to explore')) == is_warned,
           'with a compiled blueprint that is %s, the warning that the arrows come from the text is %s over Map and '
           'Focus and at the top of the start panel' % (compiled, 'shown' if is_warned else 'not shown'))
     if not is_warned:
@@ -216,16 +237,6 @@ def from_text_warning(page, compiled):
           'clicking the warning over the map opens a few words more, and keeps the chosen result')
     page.click('.tools[data-for="map"] .from-text summary')            # closed again
     page.evaluate('() => LeanBrowse.select(null)')                     # the start panel, for the checks after this
-
-
-def contrast(rgb_a, rgb_b):
-    """WCAG contrast of two colours written 'rgb(r, g, b)'."""
-    def luminance(rgb):
-        parts = [int(part) / 255 for part in rgb[rgb.index('(') + 1:rgb.index(')')].split(',')[:3]]
-        r, g, b = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in parts]
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b
-    high, low = sorted([luminance(rgb_a), luminance(rgb_b)], reverse=True)
-    return (high + 0.05) / (low + 0.05)
 
 
 def progress_colours(page, shots):
@@ -243,20 +254,19 @@ def progress_colours(page, shots):
     page.keyboard.press('Escape')
 
     light = looks['light', 'classic']
-    check([row['word'] for row in light['rows']] == WORDS, 'Settings → colour shows progress: the legend names '
-          'every state in words: ' + ', '.join(row['word'] for row in light['rows']))
+    check([row['word'] for row in light] == WORDS, 'Settings → colour shows progress: the legend names '
+          'every state in words: ' + ', '.join(row['word'] for row in light))
     kinds = page.evaluate("[...document.querySelectorAll('.welcome .legend:not(.progress) .nd')]"
                           ".map(box => box.style.getPropertyValue('--c'))")
     check(kinds and set(kinds) == {'var(--faint)'},
           'and the legend of kinds on the start panel is grey, for any colour there would look like a state')
-    colours = {theme: [row['colour'] for row in looks[theme, 'classic']['rows']] for theme in ('light', 'dark')}
+    colours = {theme: [row['colour'] for row in looks[theme, 'classic']] for theme in ('light', 'dark')}
     differ = sorted({palette for theme in colours for palette in palettes
-                     if [row['colour'] for row in looks[theme, palette]['rows']] != colours[theme]})
+                     if [row['colour'] for row in looks[theme, palette]] != colours[theme]})
     check(len(palettes) == 4 and not differ and all(len(set(colours[theme])) == 5 for theme in colours),
           'five colours, the same in every palette (%s)%s'
           % (', '.join(palettes), '; not in %s' % ', '.join(differ) if differ else ''))
-    worst = min(contrast(row['colour'], looks[theme, 'classic']['background'])
-                for theme in ('light', 'dark') for row in looks[theme, 'classic']['rows'])
+    worst = min(row['contrast'] for theme in ('light', 'dark') for row in looks[theme, 'classic'])
     check(worst >= 3, 'each has 3:1 contrast with the background, in light and dark (at least %.1f:1)' % worst)
 
     ask(page, 'openEveryBox')
@@ -296,7 +306,7 @@ def side_panel(page, long):
     long.update(long_messages(page))
     ask(page, 'fakeField', 'ownAndHelper', 'sorryInCode', False)
     ask(page, 'fakeField', 'ownAndHelper', 'unfinishedBy', [])
-    check('compiled blueprint says so' in ask(page, 'text', '#detail .note.warn'),
+    check('compiled blueprint shows this, but its Lean code' in ask(page, 'text', '#detail .note.warn'),
           'when only the compiled blueprint says it is not finished, the side panel says so')
     long.update(long_messages(page))
     ask(page, 'select', 'onUntagged')
@@ -304,6 +314,11 @@ def side_panel(page, long):
     check(ask(page, 'pills')[0][0] == 'finished, rests on gaps' and 'Rests on an assumption' in note
           and 'untaggedChoice' in note,
           'an axiom without a tag that a result uses is a gap it rests on, and the side panel names it')
+    ask(page, 'select', 'done')
+    ask(page, 'fakeField', 'done', 'hasAxiom', True)
+    check('share its label is an axiom' in (ask(page, 'text', '#detail .note.warn') or ''),
+          'and one that shares its label is said to be there')
+    ask(page, 'fakeField', 'done', 'hasAxiom', False)
     long.update(long_messages(page))
     ask(page, 'select', 'assumed')
     check(ask(page, 'pills')[0] == ['assumed, not proved', 'pill progress']
@@ -312,7 +327,6 @@ def side_panel(page, long):
           'is assumed, not proved')
 
     ask(page, 'setLinkFlags', 'above', 'gap', 2 | 256)
-    page.evaluate('LeanBrowseParser.FLAGS.UNCONFIRMED = LeanBrowseParser.FLAGS.UNCONFIRMED || 256')
     ask(page, 'select', 'above')
     check('not in Lean’s own graph' in ask(page, 'text', '#detail .links'),
           'a link that the compiled blueprint does not have says so')
@@ -343,10 +357,7 @@ def long_lists(browser, url):
                                       % (k, k, 't%d' % (k - 1) if k else 'trivial') for k in range(402)]
     outline = '\\chapter{Last first}\n' + ''.join('\\inputleannode{t%d}\n' % k for k in range(401, 371, -1))
     page, errors = open_page(browser, url)
-    with tempfile.TemporaryDirectory() as tmp:
-        folder = os.path.join(tmp, 'Chain')
-        write_tree(folder, {'Chain.lean': ''.join(chain), 'blueprint/src/content.tex': outline})
-        open_folder(page, folder)
+    open_files(page, 'Chain', {'Chain.lean': ''.join(chain), 'blueprint/src/content.tex': outline})
     ask(page, 'select', 't401')
     page.click('#detail details.order summary')
     page.wait_for_selector('#detail [data-order] .lk')       # filled when it opens, on its toggle event
@@ -363,6 +374,18 @@ def long_lists(browser, url):
     no_errors(errors)
     page.close()
 
+
+# four results in a chain, for outlines that place some of them before the first chapter
+TOP_LEVEL = '''import Architect
+@[blueprint "a"]
+def a : Nat := 1
+@[blueprint "b"]
+def b : Nat := a
+@[blueprint "c"]
+def c : Nat := b
+@[blueprint "d"]
+def d : Nat := c
+'''
 
 # a and b use each other (b's tag names a by its label, for a comes later), and b uses c; a is in chapter One, b
 # and c in chapter Two, so in reading order a comes before b
@@ -387,10 +410,7 @@ def rests_on_a_cycle(browser, url):
     """A result in a cycle: “Everything it rests on” lists the other result of the cycle and what that uses, each
     after what it uses, but not the result itself, and counts the chapters of the results it lists."""
     page, errors = open_page(browser, url)
-    with tempfile.TemporaryDirectory() as tmp:
-        folder = os.path.join(tmp, 'Cycle')
-        write_tree(folder, CYCLE)
-        open_folder(page, folder)
+    open_files(page, 'Cycle', CYCLE)
     ask(page, 'select', 'a')
     summary = ask(page, 'text', '#detail details.order summary')
     page.click('#detail details.order summary')
@@ -404,10 +424,98 @@ def rests_on_a_cycle(browser, url):
     page.close()
 
 
+def outside_and_chapters(browser, url):
+    """The page of results outside any chapter beside those of the chapters: a cluster there is part of it and no chapter,
+    and Read goes from it to the page that has the chosen result."""
+    lean = 'import Architect\n' + ''.join(
+        '%s@[blueprint "%s"]\ntheorem %s : True := %s\n' % (hint, name, name, proof) for hint, name, proof in (
+            ('-- leanbrowse: cluster = Helper\n', 'a', 'trivial'), ('', 'b', 'trivial'), ('', 'c', 'trivial'),
+            ('', 'd', 'by have := a; have := b; have := c; trivial')))
+    chapters = '\\chapter{One}\n\\inputleannode{c}\n\\chapter{Two}\n\\inputleannode{d}\n' \
+        '\\section{Plan}\n\\subsection{Idea}\nWords only.\n'
+    cards = "[...document.querySelectorAll('#read-body .rc')].map(card => LeanBrowse.state.graph.nodes[card.dataset.n].id)"
+    page, errors = open_page(browser, url)
+
+    def go_to(place):
+        page.evaluate("place => { history.pushState(null, '', location.hash.split('/')[0] + '/read/' + place); "
+                      "dispatchEvent(new PopStateEvent('popstate')); }", place)
+        return page.evaluate(cards)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, outline in (('Outside', '\\inputleannode{a}\n\\inputleannode{b}\n' + chapters), ('Inside', chapters.replace(
+                '{c}', '{c}\n\\inputleannode{a}\n\\inputleannode{b}'))):
+            write_tree(os.path.join(tmp, name), {name + '.lean': lean, 'blueprint/src/content.tex': outline})
+        open_folder(page, os.path.join(tmp, 'Outside'))
+        counted = [ask(page, 'text', '.welcome .lede')]
+        rows = page.evaluate("[...document.querySelectorAll('#outline > .o')].map(row => row.textContent)")
+        page.click('#views [data-view="read"]')
+        shown = [page.evaluate(cards)]
+        page.click('#read-body .pager .prev')
+        shown += [page.evaluate(cards), page.locator('#read-body .pager a').all_text_contents()]
+        shown.append(go_to('c'))
+        ask(page, 'select', 'd')
+        counted.append(ask(page, 'text', '#detail details.order summary'))
+        page.click('#views [data-view="map"]')
+        page.evaluate("document.querySelector('#read-body').innerHTML = ''")     # as after the project is read again
+        page.click('#views [data-view="read"]')
+        shown.append(page.evaluate(cards))
+        open_folder(page, os.path.join(tmp, 'Inside'))
+        page.click('#views [data-view="read"]')
+        page.click('#read-body .pager .next')
+        shown.append(go_to('g:' + page.evaluate('LeanBrowse.state.project.tree.id')))
+    check(rows == ['Outside any chapter2Helper1', '1One1', '2Two12.1Plan2.1.1Idea'] and '2 chapters' in counted[0] and 'in 1 chapter' in counted[1],
+          'a cluster outside any chapter is in Contents under the results there, and counts as no chapter; a section that '
+          'holds only a subsection of text is there too (%s; %s)' % (rows, counted))
+    check(shown == [['c'], ['a', 'b'], ['Next →1 One'], ['c'], ['d'], ['d']],
+          'Read starts with the first chapter, has the results outside any before it, goes to the page of a result that is '
+          'chosen, and stays where it is at the address of a page that is not there (%s)' % shown)
+    no_errors(errors)
+    page.close()
+
+
+def results_outside_chapters(browser, url):
+    """“Everything it rests on” counts chapters only: a result that the outline places before its first chapter is in
+    none, and where no result is in a chapter the line names no chapters. Read has a page for such results, which
+    Contents lists first."""
+    said, read, fits = [], [], []
+    for outline in ('\\inputleannode{a}\n\\chapter{One}\n\\inputleannode{b}\n\\inputleannode{c}\n\\inputleannode{d}\n',
+                    '\\inputleannode{a}\n\\inputleannode{b}\n\\inputleannode{c}\n\\inputleannode{d}\n'):
+        page, errors = open_page(browser, url)
+        open_files(page, 'TopLevel', {'TopLevel.lean': TOP_LEVEL, 'blueprint/src/content.tex': outline})
+        ask(page, 'select', 'd')
+        said.append(ask(page, 'text', '#detail details.order summary'))
+        page.click('#views [data-view="read"]')
+        first = page.locator('#outline .orow').first
+        listed = first.text_content() if first.count() else ''
+        page.click('#views [data-view="map"]')
+        for _ in range(5):
+            page.click('#view-map [data-zoom="1.25"]')
+        page.wait_for_timeout(500)
+        first.click()
+        page.wait_for_timeout(700)
+        fits.append(page.evaluate('''() => {
+            const [box, map] = ['#map .nd[data-n="0"]', '#map'].map(s => document.querySelector(s).getBoundingClientRect());
+            return box.top >= map.top && box.bottom <= map.bottom && box.left >= map.left && box.right <= map.right;
+        }'''))
+        ask(page, 'select', 'a')
+        page.click('#detail [data-act="read"]')
+        cards = [text.strip() for text in page.locator('#read-body .rc code').all_text_contents()]
+        read.append((listed, cards, page.locator('#read-body .rc.sel').count(),
+                     page.locator('#read-body .pager a').all_text_contents()))
+        no_errors(errors)
+        page.close()
+    check(said == ['Everything it rests on: 3 results in 1 chapter', 'Everything it rests on: 3 results'],
+          '“Everything it rests on” does not count results outside every chapter as a chapter (%s)' % said)
+    check(read == [('Outside any chapter1', ['a'], 1, ['Next →1 One']),
+                   ('Outside any chapter4', ['a', 'b', 'c', 'd'], 1, [])],
+          '“Read in context” shows a result outside every chapter, on a page that Contents lists (%s)' % read)
+    check(fits == [True, True], 'on the map, that row of Contents brings them into view (%s)' % fits)
+
+
 def folded_lists(browser, url):
     """Thirteen final results, twelve warnings, and a result held up by twelve declarations without a tag: the
     panels show the first few of each and fold the rest into “N more”, so that none is out of reach; the “N more”
-    under “Good places to start” is opened."""
+    under “Final results” is opened."""
     lean = ['import Architect\n']
     for k in range(12):
         lean.append('-- leanbrowse: size = wrong%d\n@[blueprint "f%d"]\ntheorem f%d : True := trivial\n'
@@ -416,20 +524,17 @@ def folded_lists(browser, url):
     lean.append('@[blueprint "gaps"]\ntheorem gaps : True := by\n%s  trivial\n'
                 % ''.join('  have := gap%d\n' % k for k in range(12)))
     page, errors = open_page(browser, url)
-    with tempfile.TemporaryDirectory() as tmp:
-        folder = os.path.join(tmp, 'Folded')
-        write_tree(folder, {'Folded.lean': ''.join(lean)})
-        open_folder(page, folder)
+    open_files(page, 'Folded', {'Folded.lean': ''.join(lean)})
 
-    starts = '.welcome h3:has-text("Good places to start")'
+    starts = '.welcome h3:has-text("Final results")'
     heading = page.locator(starts).all_text_contents()
     first, rest, more = shown_and_folded(page, starts + ' + .links', 'a')
     if more:
         page.click(starts + ' + .links > details.more summary')
     opens = more and page.locator(starts + ' + .links > details.more a').first.is_visible()
-    check(heading and heading[0].startswith('Good places to start 13')
+    check(heading and heading[0].startswith('Final results 13')
           and (first, rest, more) == (10, 3, ['3 more']) and opens,
-          'good places to start: the count, the first 10, and “3 more”, which opens to show the rest '
+          'final results: the count, the first 10, and “3 more”, which opens to show the rest '
           '(%d shown, %d folded, %s)' % (first, rest, more))
 
     warnings = '.welcome .note.warn:has-text("attention in the Lean files")'
@@ -469,10 +574,7 @@ def link_in_a_title(browser, url):
     """The title of a card in Read can link to a chapter: a click on that link shows the chapter, and a click
     elsewhere on the card's header chooses its result."""
     page, errors = open_page(browser, url)
-    with tempfile.TemporaryDirectory() as tmp:
-        folder = os.path.join(tmp, 'Linked')
-        write_tree(folder, LINKED_TITLE)
-        open_folder(page, folder)
+    open_files(page, 'Linked', LINKED_TITLE)
     shown = '''() => { const { graph, readGroup, selected } = LeanBrowse.state;
         return [graph.groups.get(readGroup).title, selected == null ? null : graph.nodes[selected].id]; }'''
     page.click('#views [data-view="read"]')
@@ -482,9 +584,17 @@ def link_in_a_title(browser, url):
     page.click('#outline .orow:has-text("Two")')
     page.click('#read-body .rc header code')
     after_header = page.evaluate(shown)
+    page.click('#read-body .pager .prev')
+    moved = [page.evaluate(shown)]
+    for way in ('back', 'forward'):
+        page.evaluate('history.%s()' % way)
+        page.wait_for_timeout(300)
+        moved.append(page.evaluate(shown))
     check(after_link == ['One', None] and after_header == ['Two', 'two'],
           'a link to a chapter in the title of a card in Read shows that chapter, and the rest of the card’s header '
           'chooses its result (%s, then %s)' % (after_link, after_header))
+    check(moved == [['One', 'two'], ['Two', 'two'], ['One', None]],
+          'Previous leaves the result chosen and has an address of its own, so Back returns to that result (%s)' % moved)
     no_errors(errors)
     page.close()
 

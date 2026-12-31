@@ -76,6 +76,8 @@ test('the example project uses the cluster and size hints', () => {
   assert.equal(cluster.title, 'Helper lemmas');
   assert.deepEqual(cluster.nodes.map(i => p.nodes[i].short), ['zero_add', 'succ_add']);
   assert.equal(p.nodes.find(n => n.short === 'add_comm').size, 'large');
+  assert.deepEqual(p.nodes.filter(n => n.isPrivate).map(n => n.id), ['lem:succ-add'], 'it has one private result');
+  assert.match(p.nodes.find(n => n.short === 'add_comm').proof, /\\cref\{lem:succ-add\}/, 'cited by its label');
   assert.deepEqual(p.warnings, []);
 });
 
@@ -102,8 +104,24 @@ theorem d : True := trivial
   assert.deepEqual(C.resolve([['leanbrowse.json', { supporting: 'd' }]]).problems, ['leanbrowse.json: “supporting” must be a list of names in quotes']);
 });
 
+test('the reason of a supporting detail can hold commas; another hint after it is still a hint', () => {
+  const read = hint => {
+    const p = P.parseProject([lean('A.lean', `-- leanbrowse: ${hint}\n@[blueprint "a"] theorem a : True := trivial\n`)]);
+    return [p.nodes[0].supporting, p.nodes[0].size, p.warnings.length];
+  };
+  assert.deepEqual(read('supporting = one step, uniformly in x, not used'), ['one step, uniformly in x, not used', undefined, 0]);
+  assert.deepEqual(read('supporting = one step, uniformly in x, size = small'), ['one step, uniformly in x', 'small', 0]);
+  assert.deepEqual(read('supporting = {one step, size = small}'), ['one step, size = small', undefined, 0]);
+  assert.deepEqual(read('size = small, uniformly in x'), [null, 'small', 1], 'only a reason is a sentence');
+  assert.deepEqual(read('supporting = one step, sise = small'), ['one step', undefined, 1], 'a misspelt hint is reported');
+  assert.deepEqual(read('supporting = for 1,000 steps,  or more, main = no'), ['for 1,000 steps,  or more', undefined, 0], 'as written');
+  const began = performance.now();
+  assert.equal(P.parseHints('supporting = a' + ', a'.repeat(200000), () => {}).supporting.length, 600001);
+  assert.ok(performance.now() - began < 1000, 'many commas take no long time');
+});
+
 test('main results are theorems, propositions and corollaries, not results with a title; a main = yes or no hint ' +
-  'overrides that; supporting and private still win', () => {
+  'overrides that, but not for a supporting or private one', () => {
   const p = P.parseProject([lean('Lib/A.lean', `-- leanbrowse: main = yes
 @[blueprint "def" (statement := /-- central -/)]
 def central : Nat := 1
@@ -129,7 +147,28 @@ theorem sup : True := trivial
 `)]);
   const g = G.build(p);
   assert.deepEqual(p.nodes.map(n => n.kind), ['definition', 'theorem', 'theorem', 'theorem', 'lemma', 'corollary', 'proposition', 'theorem']);
-  assert.deepEqual(Array.from(g.tier), [0, 1, 2, 0, 1, 0, 0, 2], 'a lemma with a title is not main; a supporting or private result is not, even with main = yes');
+  assert.deepEqual(Array.from(g.tier), [0, 1, 1, 0, 1, 0, 0, 2],
+    'a lemma with a title is not main, nor is a private result with main = yes: it is an ordinary one');
   assert.equal(p.warnings.length, 1, 'main takes yes or no');
+  const inModule = P.parseProject([lean('Lib/B.lean', `module
+@[blueprint "default" (statement := /-- s -/)]
+theorem byDefault : True := trivial
+@[blueprint "written" (statement := /-- s -/)]
+private theorem written : True := trivial
+-- leanbrowse: supporting = a step
+@[blueprint "step" (statement := /-- s -/)]
+private theorem step : True := trivial
+`)]);
+  assert.deepEqual(Array.from(G.build(inModule).tier), [0, 1, 2],
+    'only the written word counts, and a private supporting detail is a supporting detail');
   assert.match(p.warnings[0].text, /main must be yes or no/);
+});
+
+test('a hint with an unbalanced brace does nothing, and is reported', () => {
+  for (const hint of ['cluster = {Hard, size = large', 'cluster = Hard}, size = large']) {
+    const p = P.parseProject([lean('A.lean', `-- leanbrowse: ${hint}\n@[blueprint "a"] theorem a : True := trivial\n`)]);
+    assert.equal(p.nodes[0].size, undefined, hint);
+    assert.equal(p.stats.clusters, 0, hint);
+    assert.ok(p.warnings.length === 1 && p.warnings[0].text.includes('no partner'), show(p.warnings));
+  }
 });

@@ -12,33 +12,38 @@ without a line. The tools do not depend on the browser, and most page subjects a
 
     licences.py        the licence files
     documents.py       README.md, CONTRIBUTING.md and docs/*.md: no paragraph longer than 450 characters, but those
-                       it names; they send users to the release download, and contributors to a fork of their own
-                       and the first mention of LeanArchitect in each document, guide section and page links to it;
+                       it names; they send users to the release download; the first mention of LeanArchitect in
+                       each document, guide section and page links to it;
                        For your agent repeats only what Getting started says of the setup
     unit_tests.py      the unit tests in tools/tests.html: the reader, the graph rules, the layout, the settings,
                        the text, the editor and security; and that tools/cache.py reads the settings as the page does
     hostile.py         a project with markup in every field the page shows, opened as a folder and as a cached
                        copy, with the lines about Safari and Lake's traces and the list of library names; * the
                        tour through tools/serve.py, and how the tools read links, pipes, junctions, settings and
-                       limits
+                       limits; and copies of folders that another page wrote into the browser's storage
+    kept.py            the copies of opened folders that the browser keeps: they stay after a reload, and a button
+                       removes them; with several tabs, and with no storage
     same_reading.py    * a cached copy and an opened folder give the same project, which projects tools/cache.py
-                       refuses, and the site of your own projects that tools/website.py makes; in every browser,
+                       refuses, and the site of one project that tools/website.py makes; in every browser,
                        the limits on what the page reads from a folder, and a compiled blueprint whose files are
                        named after labels with a colon (* also as a cached copy)
   * demo_site.py       LeanBrowse's own demo website (tools/demo_website.py): the demo's projects, and the
                        website around them with docs.html; and the pins of the workflows in .github/ and of
                        tools/requirements-dev.txt. The downloads of a release leave out tools/demo_website.py, and
                        then these checks are skipped, with a line that says so
-  * editing.py         tools/serve.py: what it serves, what it refuses and what it writes, and editing a project
-                       through the page
+  * editing.py         tools/serve.py: what it serves, what it refuses and what it writes, several folders at once,
+                       a page that follows changed files, and editing a project through the page
     download.py        the download that tools/release.py packages, opened from disk: the files it holds, its
-                       links to the documents, which lead to docs.html, and the search and the logo of docs.html;
+                       links to the documents, which lead to docs.html, the search and the logo of docs.html, and
+                       the icon of the tab, also through its tools/serve.py;
                        * tools/release.py itself. A download has neither tools/release.py nor tools/docs_html.py,
                        and then these checks are skipped, with a line
     page.py            a chosen result on the map, links drawn straight, a title on two lines, long notes in the
                        details panel, the Lean source in a large window, a phone-sized window, the project menu,
-                       the logo, a link to the LeanBrowse website, the note under “Open a folder…” and the message
-                       while the browser lists a folder's files, the warning about arrows from the text, which
+                       the logo, a link to the LeanBrowse website, the icon of the tab (also through tools/serve.py),
+                       the note under “Open a folder…”, the message
+                       while the browser lists a folder's files and those while a project opens, the scripts
+                       fetched together, the warning about arrows from the text, which
                        opens without moving the buttons beside it, the online index; * most other
                        subjects, such as folders opened one after another, with progress.py (progress, the start
                        panel and the details panel, the rings of neighbours on the map, long lists and the search,
@@ -52,7 +57,8 @@ without a line. The tools do not depend on the browser, and most page subjects a
 
 To add a check, call check(ok, 'what must hold') in the file of its subject; common.py has what they share.
 
-Needs Python 3.9 or newer and Playwright for Python (see tools/requirements-dev.txt).
+Needs Python 3.10 or newer, as Playwright for Python does (see tools/requirements-dev.txt). The tools it checks
+run on Python 3.9 too.
 """
 import argparse
 import os
@@ -77,6 +83,7 @@ from checks.common import DISK_URL, failures  # noqa: E402
 from checks.documents import document_checks  # noqa: E402
 from checks.editing import editing_checks  # noqa: E402
 from checks.hostile import hostile_checks  # noqa: E402
+from checks.kept import kept_checks  # noqa: E402
 from checks.licences import licence_files  # noqa: E402
 from checks.page import page_checks  # noqa: E402
 from checks.same_reading import colon_labels_read, copies_equal_folders, limits_stop_reading  # noqa: E402
@@ -114,6 +121,7 @@ def run_checks(browser, options):
     document_checks()
     unit_tests(browser, tests_url)
     hostile_checks(browser, url)             # first among the page checks: a project's files can come from anyone
+    kept_checks(browser, url)
     if options.browser == 'chromium':
         copies_equal_folders(browser, url)
         if os.path.exists(os.path.join(TOOLS, 'demo_website.py')):

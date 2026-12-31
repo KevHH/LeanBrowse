@@ -15,14 +15,14 @@
 
   const state = {
     // The open project: filled by showProject() in open.js.
-    id: null,               // a cached copy's id, 'local' (a folder opened here) or 'served' (tools/serve.py)
+    id: null,               // a cached copy's id, 'local.…' (a folder opened here) or an id in server.projects
     project: null,          // the project, as js/parser.js read it
     graph: null,            // its dependency graph (js/graph.js)
     source: null,           // what it was read from: see the start of open.js
     searchText: [],         // for each result, what searching looks at: see searchText() in open.js
 
     // What the page shows.
-    view: 'map',            // 'map', 'focus' or 'read'
+    view: 'map',            // 'map', 'focus', 'read' or 'check'
     selected: null,         // the number of the chosen result, or null
     level: 1,               // how much detail: 0 main results, 1 all results, 2 supporting results too
     simplify: false,        // whether “Simplify links” is on: implied links are hidden
@@ -34,14 +34,28 @@
     choices: {},            // what was clicked in this browser, for example { theme: 'dark' }
 
     // Editing: see edit-form.js.
-    server: { token: null, editable: false },    // tools/serve.py: its password for this page, and --allow-edit
-    staged: new Map(),      // result id → { changes, label }: what the next “Apply” writes
-    editing: null,          // the id of the result whose form is open, or null
+    // tools/serve.py: its password for this page, --allow-edit, and what it serves, as [{ id, title, folder }]
+    server: { token: null, editable: false, projects: [] },
+    staged: new Map(),      // a result's edit.key → { changes, label, isOvertaken }: what “Apply” writes to this project
+    editing: null,          // the edit.key of the result whose form is open, or null
     typed: {},              // what was typed in that form and not staged yet: field or hint → text
+    isTypedOvertaken: false,       // whether the files have changed there since: see markOvertaken() in edit-form.js
     reviewing: false,       // whether the details panel shows the staged changes
     editError: '',          // why the last change was refused
+    applyError: '',         // why the last “Apply” failed, and what it wrote, until the files are read again
   };
   const app = window.LeanBrowse = { state };
+
+  // a site of one project, made by tools/website.py: no other project can be opened in it (css/app.css hides the menu
+  // and “Open a folder…”)
+  const isSite = document.documentElement.hasAttribute('data-site');
+
+  /** Whether an id is that of a folder opened in the browser: see folderId() in open.js. No copy that tools/cache.py
+   *  makes and no project of tools/serve.py has such an id. Only “local” is one of an earlier version of LeanBrowse. */
+  const isFolder = id => /^local(\.|$)/.test(id);
+
+  /** Whether tools/serve.py serves the open project. */
+  const isServed = () => state.server.projects.some(project => project.id === state.id);
 
   /* ---------- the document ---------- */
   /** The first element that matches a CSS selector, in the page or in one element. */
@@ -55,28 +69,47 @@
   }
 
   /** Show that the page is working. The checks wait for this mark to go: isIdle in tools/checks/in_page.js. */
-  function busy(on) {
-    document.body.classList.toggle('busy', on);
+  const busy = on => document.body.classList.toggle('busy', on);
+
+  /** While a project opens, say over the page what it is doing; null: nothing any more. Nothing else can be clicked or
+   *  have the focus meanwhile. `link`: as for toast(). Wait for it before work that keeps the browser from drawing: it
+   *  is then on the screen. */
+  function loading(what, link) {
+    $('#loading').hidden = !what;
+    for (const part of document.body.children) part.inert = !!what && part.id !== 'loading';
+    if (!what) return undefined;
+    $('#loading button').hidden = false;
+    $('#loading p').textContent = what;
+    if (link) $('#loading p').append(' ', anchor(link));
+    // a hidden tab draws nothing, so do not wait for ever
+    return new Promise(done => {
+      requestAnimationFrame(() => setTimeout(done));
+      setTimeout(done, 200);
+    });
+  }
+
+  function anchor(link) {
+    const more = document.createElement('a');
+    if (link.act) more.dataset.act = link.act;
+    else Object.assign(more, { href: link.href, target: '_blank', rel: 'noopener' });
+    more.textContent = link.text;
+    if (link.className) more.className = link.className;
+    return more;
   }
 
   let toastTimer;
   const hideToast = () => { $('#toast').hidden = true; };
   /** Show a short message at the bottom of the page, for a few seconds or until it is closed. `link`: { text, href,
-   *  className } of a page that says more, which opens in a new tab. `untilHidden`: the message stays as it is until
-   *  hideToast() or the next message. */
-  function toast(message, untilClosed, link, untilHidden) {
+   *  className } of a page that says more, which opens in a new tab, or { text, act } for one of the ACTIONS in
+   *  app.js. */
+  function toast(message, untilClosed, link) {
     const text = $('#toast span');
     text.textContent = message;
-    if (link) {
-      const more = document.createElement('a');
-      Object.assign(more, { href: link.href, textContent: link.text, target: '_blank', rel: 'noopener' });
-      if (link.className) more.className = link.className;
-      text.append(' ', more);
-    }
+    if (link) text.append(' ', anchor(link));
     $('#toast').classList.toggle('stays', !!untilClosed);
     $('#toast').hidden = false;
     clearTimeout(toastTimer);
-    if (!untilClosed && !untilHidden) toastTimer = setTimeout(hideToast, 3200);
+    if (!untilClosed) toastTimer = setTimeout(hideToast, 3200);
   }
 
   /* ---------- words ---------- */
@@ -136,8 +169,8 @@
   /** Blueprint LaTeX as HTML, with maths typeset and cross-references linked. */
   const typeset = latex => tex(latex, crossReference);
 
-  /** A \ref to a result or a group. `withKind`: “Theorem 2.1” instead of “2.1”, for \cref, \Cref and
-   *  \autoref. */
+  /** A \ref to a result or a group. `withKind`: “Theorem 2.1” or “Chapter 2” instead of “2.1” or “2”, for \cref,
+   *  \Cref and \autoref, which also call a subsection a section. */
   function crossReference(target, withKind) {
     const i = state.graph.idIndex.get(target);
     if (i !== undefined) {
@@ -146,7 +179,9 @@
     }
     for (const group of state.graph.groups.values()) {
       if (group.label !== target) continue;
-      return `<a class="ref" data-g="${group.id}">${esc(group.number || group.title)}</a>`;
+      const kind = group.kind === 'chapter' ? 'Chapter ' : 'Section ';
+      const name = group.number ? (withKind ? kind : '') + group.number : group.title;
+      return `<a class="ref" data-g="${group.id}">${esc(name)}</a>`;
     }
     return `<span class="ref missing" title="No result with this label">${esc(target)}</span>`;
   }
@@ -182,8 +217,8 @@
   }
 
   Object.assign(app, {
-    $, $$, setPressed, busy, toast, hideToast,
+    isSite, isFolder, isServed, $, $$, setPressed, busy, loading, toast, hideToast,
     plural, KINDS, PROGRESS, label, nameHtml, kindName, byRank,
-    typeset, letterBadge, kindLine, chip, chipWithKind, groupTitle, breadcrumbs,
+    typeset, crossReference, letterBadge, kindLine, chip, chipWithKind, groupTitle, breadcrumbs,
   });
 })();

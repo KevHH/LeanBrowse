@@ -12,7 +12,7 @@ LeanBrowse is, links to each project's copy, and says how to download LeanBrowse
 shows the documents of docs/, made from their Markdown each time (tools/docs_html.py). Both read what they say of
 LeanBrowse from CITATION.cff: index.html its title, version, abstract, authors, licence and address on GitHub;
 docs.html its title, version and address, and on the website the licence too, in the foot it shares with index.html.
-LeanBrowse itself goes into OUT/demo/, as tools/website.py puts it together; there its links to the documents go to
+LeanBrowse itself goes into OUT/demo/, with the copies; there its links to the documents go to
 docs.html.
 
 Each project is fetched at the commit that DEMO pins, without its history, from GitHub, or with --from from
@@ -25,20 +25,20 @@ for Lean's build.
 compile takes any project of DEMO, but assemble uses the builds of those named in BUILT only, whose arrows gain most
 from Lean's own. It fetches the project NAME, compiles it with `lake build` and `lake build :blueprint` (first
 fetching Mathlib's compiled files with `lake exe cache get`, if it uses Mathlib), and writes into the new folder OUT
-BUILD_ARCHIVE, a tar archive of only the files of the build that a copy reads, its .ilean files, Lake's traces beside
-them and its compiled blueprint, or else NOT_COMPILED, which says why there are none. LeanArchitect names a file of
-the compiled blueprint after its label, which mostly holds a colon, and GitHub's upload-artifact refuses a colon in a
-file's name: the archive's own name is plain. compile runs the project's code, which can change any file it can
-reach, so it runs apart from the site: .github/workflows/website.yml compiles each project in a job of its own, and
-hands OUT to the job that assembles the site. There, assemble --compiled DIR reads DIR/<name>/BUILD_ARCHIVE member by
-member, and takes it only if each member is a plain file of the build, within MAX_BUILD_FILES and the sizes beside
-it, checked before any is written (handed_over). compile needs elan (Lean's version manager), and takes some minutes
-and several GB.
+BUILD_ARCHIVE, one JSON object that gives the path and the text of only the files of the build that a copy reads, its
+.ilean files, Lake's traces beside them and its compiled blueprint, or else NOT_COMPILED, which says why there are
+none. LeanArchitect names a file of the compiled blueprint after its label, which mostly holds a colon, and GitHub's
+upload-artifact refuses a colon in a file's name: the JSON file's own name is plain. compile runs the project's code,
+which can change any file it can reach, so it runs apart from the site: .github/workflows/website.yml compiles each
+project in a job of its own, and hands OUT to the job that assembles the site. There, assemble --compiled DIR reads
+DIR/<name>/BUILD_ARCHIVE text by text, and takes it only if each is that of a file of the build, within MAX_BUILD_FILES
+and the sizes beside it, checked before any is written (handed_over). compile needs elan (Lean's version manager), and
+takes some minutes and several GB.
 
 A project that cannot be fetched or read is left out and the others go ahead. With --compiled, a project of BUILT
-that was not compiled, or whose build was refused, is published from its text. The command then names it and ends
-with exit status 1. Without --compiled, every project is published from its text, as for a quick look on your own
-computer.
+that was not compiled, or whose build was refused or has no compiled blueprint, is published from its text. The
+command then names it and ends with exit status 1. Without --compiled, every project is published from its text, as
+for a quick look on your own computer.
 assemble puts the site together beside OUT, and gives it the name OUT only when it is complete: if no project can be
 read, or anything else goes wrong, nothing is written to OUT.
 
@@ -56,14 +56,12 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unicodedata
 
 import cache
 import docs_html
-import website
-from website import LeftOut, ROOT, add_copy, attempt, own_path, printable
+from cache import ROOT, own_path, printable
 
 # The public demo: (folder, repository, commit, licence, authors), in the order of the project menu and of the cards
 # on the front page; the first opens first. It is one of BUILT, so that the demo opens on Lean's own arrows, without
@@ -102,15 +100,15 @@ OUTPUT_LIMIT = 100_000                           # bytes
 # scale, a copy of formal-mathfin, the largest project of DEMO, holds some 3,400 files and 34 MB with its build (its
 # traces among them, cut down to their fingerprints), and no file of any project of DEMO is above 1 MB.
 MAX_BUILD_FILES, MAX_BUILD_FILE_BYTES, MAX_BUILD_BYTES = 10_000, 10_000_000, 100_000_000
+# The largest BUILD_ARCHIVE that assemble reads. In UTF-8, JSON writes a quote or a line break as two bytes, and
+# most others as they are: with that, and their names, the builds of three projects of DEMO took 1.1 times their size.
+MAX_ARCHIVE_BYTES = 2 * MAX_BUILD_BYTES
 # The longest name of a file of the build that assemble takes, and of one part of it, in bytes: what file systems
 # usually take. It takes none deeper than cache.DEPTH_LIMIT folders either. Checked first, these keep each rule that
 # reads the name quick.
 MAX_NAME_BYTES, MAX_PART_BYTES = 4096, 255
-BUILD_ARCHIVE = 'build.tar'                      # what compile writes, holding the files of the build, if it compiled
+BUILD_ARCHIVE = 'build.json'                     # what compile writes, the files of the build, if it compiled
 NOT_COMPILED = 'NOT-COMPILED.txt'                # what compile writes, saying why, when it did not compile
-# What a member of BUILD_ARCHIVE is, by its type, when it is not a plain file
-NOT_PLAIN = {tarfile.SYMTYPE: 'a symbolic link', tarfile.LNKTYPE: 'a hard link', tarfile.CHRTYPE: 'a device',
-             tarfile.BLKTYPE: 'a device', tarfile.FIFOTYPE: 'a FIFO', tarfile.DIRTYPE: 'a folder'}
 # How a licence of DEMO is recognised: words that its licence file must hold.
 LICENCES = {'Apache-2.0': ('Apache License', 'Version 2.0')}
 LICENCE_FILES = ('LICENSE', 'LICENSE.md', 'LICENSE.txt', 'COPYING')
@@ -121,8 +119,21 @@ NOTICE_FILES = ('NOTICE', 'NOTICE.md', 'NOTICE.txt')
 # title, abstract, authors, licence and address on GitHub, is read from CITATION.cff, and so is the address of its
 # raw files on GitHub, RAW in place of GITHUB.
 APP = 'demo'
+# What the page needs, from LeanBrowse's own folder. Never data/, which holds the owner's own cached projects. The
+# Markdown documents go too: docs.html links to one of them, for agents.
+PAGE = ['index.html', 'leanbrowse.config.js', 'LICENSE', 'NOTICE', 'css', 'js', 'vendor', 'examples/cached'] + [
+    'docs/' + name for name in sorted(os.listdir(os.path.join(ROOT, 'docs'))) if name.endswith('.md')]
 WEBSITE = docs_html.FILES + ['css/site.css']                  # what site.html and docs.html need, beside them
 GITHUB, RAW = 'https://github.com/', 'https://raw.githubusercontent.com/'
+
+
+# What went wrong with a project, as the command says it.
+LEFT_OUT, FROM_TEXT = 'Left out', 'Not compiled'
+WORKFLOW_TITLES = {LEFT_OUT: 'Left out of the site', FROM_TEXT: 'Published without Lean’s build'}
+
+
+class LeftOut(Exception):
+    """Why a project is left out of the site."""
 
 
 class NotCompiled(Exception):
@@ -130,6 +141,26 @@ class NotCompiled(Exception):
 
 
 # ---------------------------------------------------------------- one project
+
+def attempt(project, *arguments):
+    """Add one project with add_clone(). Returns what went wrong: [(name, why, LEFT_OUT or FROM_TEXT)], or []."""
+    name = project[0]
+    try:
+        saved = add_clone(project, *arguments)
+    except (LeftOut, SystemExit) as reason:      # cache.save() exits when, for example, no .lean file imports Architect
+        return [(name, str(reason), LEFT_OUT)]
+    except Exception as e:                       # whatever goes wrong with one project must not stop the others
+        return [(name, '%s: %s' % (type(e).__name__, e), LEFT_OUT)]
+    compiled = ', with its compiled blueprint (%d results)' % saved['compiled'] if saved['compiled'] else ''
+    print('%s: %d Lean files, %s, %s%s' % (printable(name), saved['lean'], megabytes(saved['bytes']),
+                                           printable(saved['entry']['folder']), compiled))
+    not_compiled = saved['notCompiled']
+    return [(name, not_compiled + '; published from its text', FROM_TEXT)] if not_compiled else []
+
+
+def megabytes(size):
+    return '%.1f MB' % (size / 1e6)
+
 
 def run(command, timeout, **options):
     """Run `command` for at most `timeout` seconds: (exit status, the end of what it printed, the end of its
@@ -230,23 +261,32 @@ def lake_root(folder):
 
 
 def remove_builds(folder):
-    """Remove every .lake from the clone in `folder`: a repository can commit files there that pass for Lean's
-    build, and a copy must hold only what Lean built for it, here. A .lake that is a symbolic link is removed as a
-    link; os.walk enters no link, and rmtree follows none, so nothing outside the clone is removed."""
+    """Remove every .lake from the clone in `folder`, and every folder that macOS takes for one, such as .LAKE: a
+    repository can commit files there that pass for Lean's build, and a copy must hold only what Lean built for it,
+    here. A .lake that is a symbolic link is removed as a link; os.walk enters no link, and rmtree follows none, so
+    nothing outside the clone is removed."""
     for parent, folders, _ in os.walk(folder):
-        if '.lake' in folders:
-            lake = os.path.join(parent, '.lake')
-            if os.path.islink(lake):
-                os.unlink(lake)
-            else:
-                shutil.rmtree(lake)
-        folders[:] = [name for name in folders if name not in ('.git', '.lake')]
+        for name in folders:
+            if same_name(name) == '.lake':
+                lake = os.path.join(parent, name)
+                if os.path.islink(lake):
+                    os.unlink(lake)
+                else:
+                    shutil.rmtree(lake)
+        folders[:] = [name for name in folders if name != '.git' and same_name(name) != '.lake']
+
+
+def same_name(name):
+    """`name` as a file system that ignores case and Unicode normalisation, as macOS's does, compares it: there, two
+    names with the same key name one file. This Python's Unicode tables decide, so handed_over() refuses a name with
+    a character that they do not know."""
+    return unicodedata.normalize('NFD', unicodedata.normalize('NFD', name).casefold())
 
 
 def add_clone(project, source, out, tmp, compiled=None):
     """Fetch `project`, a line of DEMO, from `source`, check its licence, and cache it into the site `out`: from its
     text alone, or with the files of Lean's build that compile wrote into the folder `compiled`, if that is given.
-    What cache.save() reports, and in 'notCompiled' why it has no build, if it was to have one."""
+    What cache.save() reports, and in 'notCompiled' why its arrows are not Lean's own, if they were to be."""
     name, repository, commit, licence, authors = project
     folder = os.path.join(tmp, name)
     fetch(source, commit, folder)
@@ -260,14 +300,16 @@ def add_clone(project, source, out, tmp, compiled=None):
             not_compiled = str(reason)
     about = '%s · %s · %s at %s' % (licence, authors, short_address(repository), commit[:8])
     saved = add_with_licence(folder, out, about, licence_file)
+    if compiled and not not_compiled and not saved['compiled']:
+        not_compiled = 'its build holds no whole result of a compiled blueprint'
     saved['notCompiled'] = not_compiled
     return saved
 
 
 def add_with_licence(folder, out, about, licence_file):
     """Cache the clone in `folder` into the site `out`, with its licence file, and its NOTICE file if it has one,
-    beside the copy: Apache-2.0 asks that whoever receives the work gets them. They go first, and add_copy() lists
-    the copy last, so that a project that fails halfway is never listed without its licence. What it reports."""
+    beside the copy: Apache-2.0 asks that whoever receives the work gets them. They go first, and cache.save()
+    lists the copy last, so that a project that fails halfway is never listed without its licence. What it reports."""
     data = os.path.join(out, 'data')
     key = cache.default_key(os.path.basename(folder))               # the name cache.save() gives the copy
     copied = [(licence_file, os.path.join(data, key + '-LICENSE.txt'))]
@@ -278,8 +320,8 @@ def add_with_licence(folder, out, about, licence_file):
     try:
         for source, target in copied:
             shutil.copyfile(source, target)
-        return add_copy(folder, out, about)
-    except Exception:
+        return cache.save(folder, out=data, page=out, about=about)
+    except BaseException:                        # SystemExit too, with which cache.save() refuses a project
         for _, target in copied:
             if os.path.exists(target):
                 os.remove(target)
@@ -289,13 +331,13 @@ def add_with_licence(folder, out, about, licence_file):
 def build_demo(out, clones_from=None, projects=DEMO, compiled=None, built=BUILT):
     """Copies of the projects of DEMO, fetched from GitHub or from the folders in `clones_from`. With `compiled`,
     each project named in `built` takes Lean's build from compiled/<name>, which compile wrote. Returns what went
-    wrong, as website.attempt() says it."""
+    wrong, as attempt() says it."""
     problems = []
     with tempfile.TemporaryDirectory() as tmp:
         for project in projects:
             name = project[0]
             build = os.path.join(compiled, name) if compiled and name in built else None
-            problems += attempt(name, add_clone, project, source_of(project, clones_from), out, tmp, build)
+            problems += attempt(project, source_of(project, clones_from), out, tmp, build)
     return problems
 
 
@@ -310,13 +352,17 @@ def compile_project(project, out, clones_from=None):
             try:
                 clone, root = compiled_clone(project, source_of(project, clones_from), tmp)
                 files = build_files(clone, root)
+                # bytes that are not UTF-8 are replaced, as a copy replaces them (cache.py)
+                texts = {path: pathlib.Path(source).read_bytes().decode('utf-8', 'replace') for path, source in files}
+                archive = os.path.join(tmp, BUILD_ARCHIVE)
+                with open(archive, 'w', encoding='utf-8', errors='surrogatepass') as f:
+                    json.dump(texts, f, ensure_ascii=False)
+                handed_over(archive, root)       # as assemble will read it: what it would refuse is said here
             except (LeftOut, NotCompiled) as reason:
                 print('Not compiled %s: %s' % (printable(project[0]), printable(reason)))
                 write(os.path.join(folder, NOT_COMPILED), str(reason))
                 return 1, True
-            with tarfile.open(os.path.join(folder, BUILD_ARCHIVE), 'w:') as archive:
-                for path, source in files:
-                    archive.add(source, arcname=path, recursive=False)
+            shutil.copyfile(archive, os.path.join(folder, BUILD_ARCHIVE))
         print('%s: compiled; %d files of its build handed over in %s'
               % (printable(project[0]), len(files), BUILD_ARCHIVE))
         return 0, True
@@ -409,77 +455,81 @@ def build_files(clone, root):
 
 def handed_over(archive, root):
     """The files in `archive`, the BUILD_ARCHIVE that compile wrote for a project whose lakefile is in its folder
-    `root`: [(path in the project, its bytes)]. It comes from a job that ran the project's code, so the whole of it
-    is refused, with NotCompiled and the member that is wrong, unless each member is a plain file of the build that a
-    copy reads, at a relative path with no '..', within MAX_NAME_BYTES, MAX_PART_BYTES and cache.DEPTH_LIMIT, there
-    once even where case and Unicode normalisation are ignored, and they are within MAX_BUILD_FILES and the sizes
-    beside it: as their headers say, before any is read, and again as each is read. An archive that tarfile cannot
-    read is refused too. tarfile extracts nothing, and nothing in it is ever run: add_build() writes the files, into
-    the clone's .lake/build, once all are read."""
+    `root`: [(path in the project, its bytes)], at least one. It comes from a job that ran the project's code, so the
+    whole of it is refused, with NotCompiled and what is wrong, unless it is as texts_in() reads it, and each path is
+    that of a file of the build that a copy reads, relative, with no '..' and no control character, within
+    MAX_NAME_BYTES, MAX_PART_BYTES and cache.DEPTH_LIMIT, there once even where case and Unicode normalisation are
+    ignored, and the files are within MAX_BUILD_FILES and the sizes beside it. Nothing in it is ever run: add_build()
+    writes the files, into the clone's .lake/build, once all are checked."""
     def refused(why):
         return NotCompiled('what its compile job handed over was refused: %s' % why)
-    # Each file adds 2 kB at most to the archive (its header, one for a long name, and their padding), and the end of
-    # the archive two records: what tarfile reads of a header, even one that lies, stays within this
-    size = os.path.getsize(archive)
-    if size > MAX_BUILD_BYTES + 2048 * MAX_BUILD_FILES + 2 * tarfile.RECORDSIZE:
-        raise refused('its %s is larger than its files can make it within the limits: %s'
-                      % (BUILD_ARCHIVE, website.megabytes(size)))
+    files, total, largest = [], 0, 0
     try:
-        with tarfile.open(archive, 'r:') as tar:      # 'r:', never compressed: no decompressor starts
-            members, total, largest = [], 0, 0
-            for member in tar:                        # header by header, so that a limit stops it early
-                name, shown = member.name, shortened(member.name)
-                # first, before any rule reads more of the name: a long or deep one makes them slow, or large
-                if (len(name) > MAX_NAME_BYTES or name.count('/') > cache.DEPTH_LIMIT
-                        or len(name.encode('utf-8', 'surrogatepass')) > MAX_NAME_BYTES
-                        or any(len(part.encode('utf-8', 'surrogatepass')) > MAX_PART_BYTES
-                               for part in name.split('/'))):
-                    raise refused('%s is longer than file systems take (%d bytes, %d in one part), or deeper than '
-                                  '%d folders' % (shown, MAX_NAME_BYTES, MAX_PART_BYTES, cache.DEPTH_LIMIT))
-                if name.startswith('/'):
-                    raise refused('%s is an absolute path' % shown)
-                if '\0' in name or '\\' in name or (os.name == 'nt' and ':' in name):   # C:x would leave the folder
-                    raise refused('%s holds a NUL or a backslash, or on Windows a colon' % shown)
-                if {'', '.', '..'} & set(name.split('/')):
-                    raise refused("%s holds '..', '.' or an empty part" % shown)
-                if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.issparse():
-                    raise refused('%s is %s, not a plain file' % (shown, NOT_PLAIN.get(member.type, 'something else')))
-                if not is_build_file(name, root):
-                    raise refused('%s is not a file of Lean’s build that a copy reads' % shown)
-                if member.size < 0:
-                    raise refused('the header of %s gives a size below 0' % shown)
-                members.append(member)
-                total, largest = total + member.size, max(largest, member.size)
-                too_large = over_limits(len(members), total, largest)
-                if too_large:
-                    raise refused('at %s, %s' % (shown, too_large))
-            # tar.offset is where tarfile found no further header: only the end of the archive, zeros, may follow
-            tar.fileobj.seek(tar.offset)
-            for block in iter(lambda: tar.fileobj.read(tarfile.RECORDSIZE), b''):
-                if block.strip(b'\0'):
-                    raise refused('it holds more than its headers give: one gives a smaller size than its file has, '
-                                  'or something follows the end of the archive')
-            # The same name twice, or a file that is a folder too, refused as a file system that ignores case and
-            # Unicode normalisation, as macOS's does, would mix them up. With '/' as the least character, a name
-            # sorts just before the names in its folder.
-            keys = sorted((unicodedata.normalize('NFD', unicodedata.normalize('NFD', member.name).casefold())
-                           .replace('/', '\0'), member.name) for member in members)
-            for (key, _), (next_key, name) in zip(keys, keys[1:]):
-                if next_key == key or next_key.startswith(key + '\0'):
-                    raise refused('%s is in it twice, as a file or as a folder, where case and Unicode '
-                                  'normalisation are ignored' % shortened(name))
-            files, total = [], 0
-            for member in members:
-                data = tar.extractfile(member).read(member.size + 1)
-                total += len(data)
-                if len(data) != member.size or total > MAX_BUILD_BYTES:
-                    raise refused('%s holds another size than its header gives' % shortened(member.name))
-                files.append((member.name, data))
-            return files
-    # tarfile raises more than TarError on a broken archive: ValueError, IndexError, RecursionError or OSError
-    except (tarfile.TarError, ValueError, IndexError, RecursionError, OSError) as e:
-        raise refused('its %s is not a whole tar archive: %s'
-                      % (BUILD_ARCHIVE, shortened('%s: %s' % (type(e).__name__, e))))
+        with open(archive, 'rb') as f:
+            data = f.read(min(os.fstat(f.fileno()).st_size, MAX_ARCHIVE_BYTES) + 1)     # makes room for as much
+        if len(data) > MAX_ARCHIVE_BYTES:
+            raise refused('its %s is larger than %s, the most that is read (MAX_ARCHIVE_BYTES in '
+                          'tools/demo_website.py)' % (BUILD_ARCHIVE, megabytes(MAX_ARCHIVE_BYTES)))
+        for name, text in texts_in(data.decode('utf-8')):      # one by one, so that a limit stops it early
+            shown = shortened(name)
+            # first, before any rule reads more of the name: a long or deep one makes them slow, or large
+            if (len(name) > MAX_NAME_BYTES or name.count('/') > cache.DEPTH_LIMIT
+                    or len(name.encode('utf-8', 'surrogatepass')) > MAX_NAME_BYTES
+                    or any(len(part.encode('utf-8', 'surrogatepass')) > MAX_PART_BYTES
+                           for part in name.split('/'))):
+                raise refused('%s is longer than file systems take (%d bytes, %d in one part), or deeper than '
+                              '%d folders' % (shown, MAX_NAME_BYTES, MAX_PART_BYTES, cache.DEPTH_LIMIT))
+            kinds = {unicodedata.category(c) for c in name}
+            # Cs: half of a character, which UTF-8 cannot write; Cn: a character unknown here
+            if kinds & {'Cs', 'Cn'}:
+                raise refused('%s is not UTF-8, or holds a character that this Python, with Unicode %s, does not '
+                              'know: it cannot tell which names macOS takes for it'
+                              % (shown, unicodedata.unidata_version))
+            if name.startswith('/'):
+                raise refused('%s is an absolute path' % shown)
+            if 'Cc' in kinds or '\\' in name or (os.name == 'nt' and ':' in name):     # C:x would leave the folder
+                raise refused('%s holds a control character or a backslash, or on Windows a colon' % shown)
+            if {'', '.', '..'} & set(name.split('/')):
+                raise refused("%s holds '..', '.' or an empty part" % shown)
+            if not is_build_file(name, root):
+                raise refused('%s is not a file of Lean’s build that a copy reads' % shown)
+            try:
+                files.append((name, text.encode('utf-8')))
+            except UnicodeEncodeError:
+                raise refused('%s is no text: it holds half of a character' % shown)
+            total, largest = total + len(files[-1][1]), max(largest, len(files[-1][1]))
+            too_large = over_limits(len(files), total, largest)
+            if too_large:
+                raise refused('at %s, %s' % (shown, too_large))
+    except (ValueError, OSError) as e:
+        raise refused('its %s is not one JSON object of paths and texts: %s' % (BUILD_ARCHIVE, shortened(str(e))))
+    # The same name twice, or a file that is a folder too, refused as a file system that ignores case and Unicode
+    # normalisation, as macOS's does, would mix them up. With '/' as the least character, a name sorts just before the
+    # names in its folder.
+    keys = sorted((same_name(name).replace('/', '\0'), name) for name, _ in files)
+    for (key, _), (next_key, name) in zip(keys, keys[1:]):
+        if next_key == key or next_key.startswith(key + '\0'):
+            raise refused('%s is in it twice, as a file or as a folder, where case and Unicode normalisation are '
+                          'ignored' % shortened(name))
+    return files
+
+
+def texts_in(source):
+    """The pairs (path, text) of `source`, a JSON object of texts exactly as json.dump() writes it, one after the
+    other; ValueError where it is anything else. A path that is there twice comes twice. Only strings are ever
+    parsed: at a number, a list or an object inside it, however long or deep, this stops before Python reads it."""
+    read, at, before = json.JSONDecoder().raw_decode, 0, '{'
+    while True:
+        pair = []
+        for mark in (before, ': '):
+            if not source.startswith(mark + '"', at):
+                raise ValueError('no %r and a text at character %d' % (mark, at))
+            string, at = read(source, at + len(mark))
+            pair.append(string)
+        yield pair
+        if source[at:at + 2] == '}':                   # and nothing after it
+            return
+        before = ', '
 
 
 def shortened(text):
@@ -492,7 +542,7 @@ def over_limits(count, total, largest):
     or None if they are within MAX_BUILD_FILES and the sizes beside it."""
     if count > MAX_BUILD_FILES or total > MAX_BUILD_BYTES or largest > MAX_BUILD_FILE_BYTES:
         return ('its build is larger than a copy takes: %d files, %s, the largest %s (MAX_BUILD_FILES and the sizes '
-                'beside it in tools/demo_website.py)' % (count, website.megabytes(total), website.megabytes(largest)))
+                'beside it in tools/demo_website.py)' % (count, megabytes(total), megabytes(largest)))
     return None
 
 
@@ -513,8 +563,6 @@ def add_build(folder, compiled):
                           % (BUILD_ARCHIVE, NOT_COMPILED))
     root = lake_root(folder)
     files = handed_over(archive, root)
-    if not files:
-        raise NotCompiled('its compile job handed over no file of Lean’s build')
     # On macOS, which ignores case, a link .LAKE that the repository commits would stand for .lake, which
     # remove_builds() removed, and lead out of the clone: each file must land in the clone's own .lake/build
     build = os.path.join(os.path.realpath(os.path.join(folder, *root.split('/'))), '.lake', 'build')
@@ -523,12 +571,14 @@ def add_build(folder, compiled):
         if parent != build and not parent.startswith(build + os.sep):
             raise NotCompiled('what its compile job handed over was refused: %s would be written outside the '
                               'clone’s .lake/build, through a link' % shortened(path))
+    # a new file each time, never through a link at the file itself, nor over a file already there
+    new_file = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     try:
         for path, data in files:
             # written after the clone was checked out, so newer than its .lean files: the page then takes the build
             target = os.path.join(folder, *path.split('/'))
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, 'wb') as f:
+            with os.fdopen(os.open(target, new_file, 0o644), 'wb') as f:
                 f.write(data)
     except OSError as e:
         remove_builds(folder)
@@ -555,39 +605,68 @@ def staged(out, make):
 
 # ---------------------------------------------------------------- the website around the demo
 
+def folder_size(folder):
+    sizes = [os.path.getsize(os.path.join(parent, name)) for parent, _, names in os.walk(folder) for name in names]
+    return sum(sizes)
+
+
+def add_page(out):
+    """Copy the page into the site, around the copies already in out/data."""
+    for name in PAGE:
+        source, target = own_path(ROOT, name), os.path.join(out, name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.isdir(source):
+            shutil.copytree(source, target, ignore=shutil.ignore_patterns('.*'))      # .DS_Store
+        else:
+            shutil.copyfile(source, target)
+
+
+def finish(given_out, out, app, problems, projects):
+    """Say what went wrong with `projects`; then, unless none could be read, put the page around the copies in `app`,
+    and the website around it. `given_out`: OUT as the command was given it. The exit status."""
+    for name, reason, kind in problems:
+        print('%s %s: %s' % (kind, printable(name), printable(reason)))
+        if os.environ.get('GITHUB_ACTIONS') == 'true':           # GitHub shows this on the page of the run
+            message = printable('%s: %s' % (name, reason)).replace('%', '%25')
+            print('::error title=%s::%s' % (WORKFLOW_TITLES[kind], message))
+    count, left_out = len(projects), sum(kind == LEFT_OUT for _, _, kind in problems)
+    if left_out == count:
+        print('No project could be read, so nothing was written.')
+        return 1
+    add_page(app)
+    add_website(out, projects)
+    print('Wrote %s: %d of %d projects, %s in all. Open %s to look at it.' % (
+        given_out, count - left_out, count, megabytes(folder_size(out)), os.path.join(given_out, 'index.html')))
+    return 1 if problems else 0
+
+
 def assemble(out, clones_from=None, compiled=None, projects=DEMO, built=BUILT):
     """assemble: the website, in the new folder `out`, written only once complete. The exit status."""
     def make(site):
         app = os.path.join(site, APP)            # LeanBrowse, with the copies
         problems = build_demo(app, clones_from, projects, compiled, built)
-        status = website.finish(out, site, app, problems, len(projects), more=lambda: add_website(site, projects))
+        status = finish(out, site, app, problems, projects)
         return status, os.path.exists(os.path.join(site, 'index.html'))    # none if no project could be read
     return staged(out, make)
 
 
 def add_website(out, projects=DEMO):
-    """The website around LeanBrowse, which website.add_page() put into out/APP: index.html, made from site.html,
+    """The website around LeanBrowse, which add_page() put into out/APP: index.html, made from site.html,
     with a card for each project of `projects` that has a copy there; docs.html, made from docs/*.md with the same
     bar and foot; the files they need; and the page's links to the documents, pointed at docs.html. Each file of
-    LeanBrowse's that it reads or copies is checked by website.own_path(), and CITATION.cff, docs-page.html and the
+    LeanBrowse's that it reads or copies is checked by cache.own_path(), and CITATION.cff, docs-page.html and the
     documents by tools/docs_html.py (read_document): a symbolic link is refused."""
     about = docs_html.citation()
     app = os.path.join(out, APP)
     copies = cache.read_list(os.path.join(app, 'data', 'index.js'))
     listed = [entry['id'] for entry in copies]
     cards = [project_card(project) for project in projects if cache.default_key(project[0]) in listed]
-    with open(own_path(ROOT, 'site.html'), encoding='utf-8') as f:
-        frame = f.read()
-    for name, value in [('title', about['title']), ('version', about['version']), ('abstract', about['abstract']),
-                        ('authors', about['authors']), ('license', about['license']),
-                        ('repository', about['repository-code']),
-                        ('raw', about['repository-code'].replace(GITHUB, RAW, 1)),
-                        ('copied', max(entry['cached'] for entry in copies))]:
-        frame = frame.replace('{{%s}}' % name, html.escape(value))
-    front = frame.replace('{{projects}}', '\n'.join(cards))
-    left = re.search(r'\{\{\w+\}\}', front)
-    if left:
-        raise ValueError('site.html holds %s, which tools/demo_website.py does not fill in' % left.group(0))
+    values = {key: about[key] for key in ('title', 'version', 'abstract', 'authors', 'license')}
+    values.update(repository=about['repository-code'], raw=about['repository-code'].replace(GITHUB, RAW, 1),
+                  copied=max(entry['cached'] for entry in copies))
+    front = docs_html.fill(docs_html.read_document(ROOT, 'site.html'),
+                           dict({key: html.escape(value) for key, value in values.items()}, projects='\n'.join(cards)),
+                           'site.html')
     write(os.path.join(out, 'index.html'), front)
     write(os.path.join(out, 'docs.html'),
           docs_html.page(own_path(ROOT, 'docs'), about['repository-code'], about, APP + '/', site=front))

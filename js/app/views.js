@@ -53,7 +53,8 @@
   /** The box itself. `more`: HTML that follows the label. */
   function resultBox(i, more) {
     const node = state.graph.nodes[i], box = document.createElement('button');
-    box.className = `nd k-${node.kind} t${state.graph.tier[i]}${node.hasSorry ? ' sorry' : ''}`;
+    box.className = `nd k-${node.kind} t${state.graph.tier[i]}${node.isPrivate ? ' private' : ''}` +
+      (node.hasSorry ? ' sorry' : '');
     box.dataset.n = i;
     box.style.setProperty('--s', scaleOf(node));
     box.innerHTML = `${letterBadge(node)}<span>${boxLabelHtml(node)}</span>${recursionMark(node)}${more || ''}`;
@@ -76,6 +77,8 @@
   const MAP_RESULT = { height: 30, padding: 44, narrowest: 74, widest: 310 };
   const CLOSED_GROUP = { w: 232, h: 78 };
   const TITLE_BAR = 34, PADDING = 14;            // around what is inside an open group
+
+  const MANY = 300;                              // boxes: with more, they are drawn without an animation
 
   class MapView {
     constructor(host) {
@@ -153,7 +156,8 @@
       if (opens && after) canvas.animate(() => canvas.keepInView(after));
     }
 
-    /** Open whatever hides a result (given by its number) or a group (by its id), and put it in the middle. */
+    /** Open whatever hides a result (given by its number) or a group (by its id), and put it in the middle. The whole
+     *  project has no box: all of the map is shown. */
     async reveal(target) {
       const isResult = typeof target === 'number';
       const around = state.graph.groupPath(isResult ? state.graph.nodes[target].group : target);
@@ -161,6 +165,7 @@
       await this.render();
       const box = this.boxes.get(isResult ? 'n' + target : target);
       if (box) this.canvas.animate(() => this.canvas.show(box, isResult ? 0.85 : 0));
+      else if (target === around[0]) this.canvas.animate(() => this.canvas.fit());       // the whole project
     }
 
     /** Change the way the arrows run, and return the new one. */
@@ -208,7 +213,7 @@
     async layOutGroup(group, shown) {
       const items = [];
       for (const child of group.children) {
-        if (!this.counts(shown).get(child.id)) continue;
+        if (!countIn(child, shown)) continue;
         if (this.open.has(child.id)) {
           const inside = await this.layOutGroup(child, shown);
           const w = Math.max(inside.w + 2 * PADDING, 200), h = inside.h + TITLE_BAR + 2 * PADDING;
@@ -241,20 +246,6 @@
       return layout(items, drawn, this.flow === 'AUTO' ? automatic : this.flow, onlyResults);
     }
 
-    /** Group id → how many of the results in it are visible. */
-    counts(shown) {
-      if (shown.groupCount) return shown.groupCount;
-      const counts = shown.groupCount = new Map();
-      const countIn = group => {
-        let count = group.nodes.filter(i => shown.mask[i]).length;
-        for (const child of group.children) count += countIn(child);
-        counts.set(group.id, count);
-        return count;
-      };
-      countIn(state.graph.project.tree);
-      return counts;
-    }
-
     /** Turn places inside a group into places in the whole drawing, where the inside of that group starts at
      *  left, top. Fills this.boxes and adds to `links`. */
     placeInside({ items, pos, routes }, left, top, depth, links) {
@@ -272,6 +263,7 @@
     paint(shown, links, anchor) {
       const canvas = this.canvas;
       canvas.resize(this.drawing.w, this.drawing.h);
+      canvas.host.classList.toggle('many', this.boxes.size > MANY);
       for (const [id, box] of this.boxes) {
         const { node, group } = box.item;
         let element = this.elements.get(id);
@@ -300,7 +292,7 @@
     }
 
     updateGroupBox(element, { item: { group, inside }, depth }, shown) {
-      const count = this.counts(shown).get(group.id);
+      const count = countIn(group, shown);
       element.classList.toggle('open', !!inside);
       element.style.zIndex = inside ? depth : 60;
       $('.gc', element).textContent = count;
@@ -373,6 +365,9 @@
   // What a drawing says when js/layout.js drew some of its links straight. Only a crafted project needs that.
   const STRAIGHT = 'Too many long lines to route: they are drawn straight.';
 
+  /** How many of the results in a group are visible. */
+  const countIn = (group, shown) => state.graph.nodesIn(group.id).filter(i => shown.mask[i]).length;
+
   /** A group's box: its title bar, and the place for the summary that shows while it is closed. The title bar
    *  also has the note above, for when the group is open. */
   function groupBox(group) {
@@ -388,8 +383,9 @@
     return box;
   }
 
-  /** What a closed group says about itself: how much is in it, how much is not finished, how much is main, and a
-   *  strip with a piece for each kind; or for each state of progress, when the colours show that. */
+  /** What a closed group says about itself: how many results are shown in it (`count`), not finished and main,
+   *  and how many parts (the groups right inside it); and a strip with a piece for each kind, or for each state of
+   *  progress when the colours show that. */
   function groupSummary(group, count, shown) {
     const kinds = {}, stages = {};              // kind or state of progress → how many results
     let unfinished = 0, main = 0;
@@ -457,6 +453,7 @@
       this.info = null;                          // what is drawn: { shown, total }, or { none: true } for no chain
       this.items = [];                           // the boxes, as given to js/layout.js
       this.drawing = null;                       // what it returned
+      this.kept = null;                          // a place() for the next drawing, in place of fitting it
 
       host.addEventListener('click', event => {
         const result = event.target.closest('.nd');
@@ -466,8 +463,16 @@
       });
     }
 
+    /** Where the chosen result is on the screen, as { x, y, zoom }, or null when it is not drawn. */
+    place() {
+      const { zoom, left, top } = this.canvas;
+      const box = this.info && this.drawing && this.drawing.pos.get('n' + state.selected);
+      return box ? { x: box.x * zoom + left, y: box.y * zoom + top, zoom } : null;
+    }
+
     async render() {
-      const canvas = this.canvas, number = this.latest = (this.latest || 0) + 1;
+      const canvas = this.canvas, number = this.latest = (this.latest || 0) + 1, { kept } = this;
+      this.kept = null;
       canvas.items.innerHTML = '';
       canvas.edges.innerHTML = '';
       canvas.overlay.innerHTML = '';
@@ -486,7 +491,7 @@
       if (number !== this.latest) return;        // a newer drawing was started meanwhile
       this.items = items;
       this.drawing = drawing;
-      this.paint();
+      this.paint(kept);
     }
 
     /** The results near the chosen one: its direct neighbours, up to MOST_NEIGHBOURS, and the rings further out
@@ -520,7 +525,7 @@
       return new Set(between);
     }
 
-    paint() {
+    paint(kept) {
       const { canvas, drawing } = this;
       const placeOf = item => ({ ...drawing.pos.get(item.id), w: item.w, h: item.h });
       canvas.resize(drawing.w, drawing.h);
@@ -537,10 +542,17 @@
       }
       app.drawLinks(canvas, drawing.routes);
 
+      if (kept) {
+        const { x, y } = drawing.pos.get('n' + state.selected), { zoom } = kept;
+        Object.assign(canvas, { zoom, left: kept.x - x * zoom, top: kept.y - y * zoom });
+        canvas.apply();
+        return;
+      }
       canvas.fit(1);
       if (canvas.zoom < 0.72) {                  // too small to read: show the part around the chosen result
         canvas.zoom = 0.72;
         canvas.show(placeOf(this.items.find(item => item.node === state.selected)), 0.72);
+        canvas.useTheRoom();
       }
     }
   }
@@ -600,5 +612,5 @@
     return text + ' <a data-act="unpath">Back to neighbourhood</a>';
   }
 
-  Object.assign(app, { MapView, FocusView, renderFocus });
+  Object.assign(app, { MapView, FocusView, renderFocus, resultBox });
 })();

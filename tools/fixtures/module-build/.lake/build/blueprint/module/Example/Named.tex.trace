@@ -1,0 +1,9 @@
+{"synthetic": false,
+ "schemaVersion": "2025-09-10",
+ "outputs": null,
+ "log": [],
+ "inputs":
+ [["/path/to/module-build/.lake/packages/LeanArchitect/.lake/build/bin/extract_blueprint",
+   "0b680ab6ae72e705"],
+  ["Example.Named", "6e3eed5af3b56527"]],
+ "depHash": "d61489aae62c17cb"}

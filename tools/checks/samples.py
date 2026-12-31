@@ -14,30 +14,39 @@ from checks.large_project import walk
 
 def sample_checks(browser, url, folders, shots, show_links):
     with tempfile.TemporaryDirectory() as tmp:
-        for folder in folders:
-            sample(browser, url, os.path.abspath(folder), tmp, shots, show_links)
+        walked = [sample(browser, url, os.path.abspath(folder), tmp, shots, show_links) for folder in folders]
+    if folders:
+        check(any(walked), '--samples: the scripted walk went through %d of %d projects, at least one'
+              % (walked.count(True), len(walked)))
 
 
 def sample(browser, url, folder, tmp, shots, show_links):
+    """The checks on one project. Returns whether the scripted walk went through it."""
     if not os.path.isdir(folder):
         check(False, '--samples: %s is not a folder' % folder)
-        return
+        return False
     # the full walk needs an address of its own, which an opened folder does not get, so the folder
     # is read by cache.py into a temporary copy, and the copy is checked against the opened folder
     name = os.path.basename(folder)
-    key = 'sample-' + ''.join(c if c.isalnum() or c in '-_' else '-' for c in name.lower())
+    key = 'sample-' + cache.default_key(name)
     out = os.path.join(tmp, key)
     try:
-        cache.save(folder, key, out)
+        saved = cache.save(folder, key, out)
     except SystemExit as e:                       # Verso, no import of Architect, past a limit, or a broken
                                                   # leanbrowse.config.js: it says which
         check(False, '--samples: %s' % e)
-        return
+        return False
     print('sample · %s at %s' % (name, commit_of(folder)))
     scripts = copy_scripts(out, key)
     page, errors = open_page(browser, url + '#' + key + '/map', scripts=scripts)
     cached, stats, graph = ask(page, 'snapshot'), ask(page, 'readerStats'), ask(page, 'resultsAndLinks')
     page.close()
+    if browser.browser_type.name == 'webkit' and (saved['built'] or saved['compiled']):
+        # WebKit's file input leaves out .lake, where the build is
+        print('  note WebKit does not hand over the build: “Open a folder…” is compared with a copy without it')
+        page, _ = open_page(browser, url + '#' + key + '/map', scripts=without_build(scripts, out))
+        cached = ask(page, 'snapshot')
+        page.close()
     page, folder_errors = open_page(browser, url)
     open_folder(page, folder)
     opened = ask(page, 'snapshot')
@@ -51,8 +60,23 @@ def sample(browser, url, folder, tmp, shots, show_links):
     project = {'id': key, 'title': name}
     if walk(browser, url, project, 'light', shots, scripts):
         walk(browser, url, project, 'dark', shots, scripts)
-    else:
-        print('  (no main result that uses two others and is used by one: the scripted walk was skipped)')
+        return True
+    print('  (no main result that uses two others and is used by one: the scripted walk was skipped)')
+    return False
+
+
+# Loaded after a copy, takes Lean's build and the compiled blueprint out of it
+WITHOUT_BUILD = '''for (const copy of Object.values(LEANBROWSE_DATA)) {
+  copy.files = copy.files.filter(file => !file.path.split('/').includes('.lake'));
+}'''
+
+
+def without_build(scripts, out):
+    """The scripts of a copy, with one more that leaves out its build."""
+    path = os.path.join(out, 'without-build.js')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(WITHOUT_BUILD)
+    return [*scripts, path]
 
 
 def commit_of(folder):

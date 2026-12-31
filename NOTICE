@@ -3,6 +3,10 @@ Copyright 2026 Kevin Han Huang
 
 LeanBrowse is licensed under the Apache License, Version 2.0 (see LICENSE).
 
+The example project, examples/first-project, with its copy in examples/cached/ and its variants in
+tools/fixtures/compiled and tools/fixtures/module-build, follows the MyNat example in the README of LeanArchitect (https://github.com/hanwenzhu/LeanArchitect),
+which is licensed under the Apache License, Version 2.0.
+
 This product bundles the following third-party software in vendor/katex/. It is unmodified but for one
 change in vendor/katex/katex.min.js, marked “LeanBrowse:”: alignat and alignedat take at most 100 column
 pairs, so that a short formula cannot ask for millions.

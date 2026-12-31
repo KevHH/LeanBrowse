@@ -14,6 +14,10 @@
 <title>{{title}}</title>
 <link rel="stylesheet" href="css/docs.css">
 <link rel="stylesheet" href="css/site.css">
+<!-- the icon of the browser's tab, as index.html declares it -->
+<link rel="icon" href="css/favicon-32.png" sizes="32x32">
+<link rel="icon" href="css/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="css/apple-touch-icon.png">
 </head>
 <body>
 <header class="site-head">
@@ -75,7 +79,7 @@
         <article>
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
           <h3>Nothing to install</h3>
-          <p>A web page that reads the project's files in the browser. It needs no Lean and no server, and uploads nothing.</p>
+          <p>LeanBrowse is a web page that reads the project's files in the browser. It needs no Lean and no server, and uploads nothing.</p>
         </article>
       </div>
       <p class="aside">LeanBrowse does not run Lean and does not check proofs. To check them, run <code>lake build</code>. <a href="docs.html#limitations">Known limitations</a>.</p>
@@ -110,16 +114,16 @@
         <li><a href="demo/index.html">Open the demo</a></li>
         <li>Click the project's name at the top left</li>
         <li>Then “Open a folder…”</li>
-        <li>Pick the folder that holds your project's <code>lakefile</code></li>
+        <li>Pick the folder that holds your project's <code>lakefile</code>, or the one above it if <code>blueprint/</code> is there</li>
       </ul>
-      <p class="section-lead">If the browser asks to “upload” the files, that is its usual word for handing them to a page. Nothing leaves your computer, and the files are only read in this tab.</p>
+      <p class="section-lead">If the browser asks to “upload” the files, that is its usual word for handing them to a page. Nothing leaves your computer. Your browser keeps a copy, so that the project stays in the menu, and a button there removes it.</p>
       <h3 class="route">Use offline</h3>
       <div class="split">
         <div>
           <p class="section-lead">The download is a folder of plain files that opens in your browser. It adds:</p>
           <ul class="section-lead">
             <li><code>tools/serve.py</code> (faster, and lets you edit)</li>
-            <li><code>tools/cache.py</code> (keeps a project in the menu)</li>
+            <li><code>tools/cache.py</code> (saves a project as a file, with links to its results)</li>
             <li><code>tools/website.py</code> (publishes a map)</li>
           </ul>
           <div class="actions">
@@ -131,7 +135,7 @@
         <ol class="steps">
           <li><b>Unpack the ZIP.</b></li>
           <li><b>Double-click <code>index.html</code>.</b><span>A small example project opens.</span></li>
-          <li><b>Click the project's name, then “Open a folder…”</b><span>and pick the folder that holds your project's <code>lakefile</code>. Its files are read in the browser tab, and nothing is uploaded.</span></li>
+          <li><b>Click the project's name, then “Open a folder…”</b><span>and pick the folder that holds your project's <code>lakefile</code>, or the one above it if <code>blueprint/</code> is there. Its files are read in the browser, which keeps a copy, and nothing is uploaded.</span></li>
         </ol>
       </div>
     </div>

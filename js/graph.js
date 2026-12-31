@@ -20,7 +20,6 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
    *   declared for each result, those of `out` that only the author says it uses (a Set): without the links
    *            marked AUTHOR, no link would lead there, directly or through hidden results
    *   implied  for each result, those of `out` that longer chains already give (a Set): see makeView()
-   *   count    how many results are shown
    *   links    how many links there are between them
    *   scc      what scc() says about `out`
    *   key      tells views apart
@@ -46,12 +45,8 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
       return group.nodes.concat(group.children.flatMap(child => nodesIn(child.id)));
     });
 
-    const views = new Map();
     /** The results of tier `level` and below. */
-    const view = level => {
-      if (!views.has(level)) views.set(level, makeView(level, out, outInCode, tier.map(t => t <= level)));
-      return views.get(level);
-    };
+    const view = remember(level => makeView(level, out, outInCode, tier.map(t => t <= level)));
 
     return {
       project, nodes, N: nodes.length, groups, parent, depth, rank, tier, out, in: usedBy,
@@ -108,13 +103,14 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
   }
 
   /**
-   * 0 for a main result, 1 for an ordinary one, 2 for a supporting detail or a private one. A
-   * `leanbrowse: main = …` hint overrides the rule for main results, but not those for supporting details and
-   * private results. A title does not make a result main: in most projects nearly every result has one, and
-   * “Main results” would then hide next to nothing.
+   * 0 for a main result, 1 for an ordinary one, 2 for a supporting detail. A `leanbrowse: main = …` hint overrides
+   * the rule for main results, but not for a supporting detail or a private result, which are never main. A title
+   * does not make a result main: in most projects nearly every result has one, and “Main results” would then hide
+   * next to nothing.
    */
   function tierOf(node) {
-    if (node.supporting || node.isPrivate) return 2;
+    if (node.supporting) return 2;
+    if (node.isPrivate) return 1;
     const isMain = ['theorem', 'proposition', 'corollary'].includes(node.kind);
     return (node.main === undefined ? isMain : node.main) ? 0 : 1;
   }
@@ -130,12 +126,12 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
    *   'resting'     finished, but something it rests on is not finished, or is an axiom
    *   'finished'    finished, and so is everything it rests on
    *   'assumed'     an axiom: assumed, never proved
-   * “Needs” are its own links; “rests on”, all that they lead to and the untagged axioms it uses. Every link
-   * counts, those that only the author wrote too, and every result, whatever the level of detail.
+   * “Needs” are its own links; “rests on”, all that they lead to, the untagged axioms it uses, and an axiom that shares its
+   * label. Every link counts, those that only the author wrote too, and every result, whatever the level of detail.
    */
   function progressOf(nodes, out) {
-    const isGap = j => nodes[j].hasSorry || nodes[j].kind === 'axiom';
     const { comp, count } = scc(out.map(uses => [...uses.keys()]));
+    const isGap = j => nodes[j].hasSorry || nodes[j].kind === 'axiom';
     const members = Array.from({ length: count }, () => []);
     nodes.forEach((node, i) => members[comp[i]].push(i));
     // By component, whether a gap lies below it. A link only leads to a component with a lower number, which is
@@ -143,7 +139,7 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
     const hasGapBelow = [];
     members.forEach((results, c) => {
       const leadsToGap = j => isGap(j) || (comp[j] !== c && hasGapBelow[comp[j]]);
-      const restsOnGap = i => nodes[i].assumes.length > 0 || [...out[i].keys()].some(leadsToGap);
+      const restsOnGap = i => nodes[i].hasAxiom || nodes[i].assumes.length > 0 || [...out[i].keys()].some(leadsToGap);
       hasGapBelow.push(results.some(restsOnGap));
     });
     // A sorry in an untagged declaration that it uses is its own: LeanArchitect counts such declarations as
@@ -181,7 +177,6 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
     });
     return {
       key, mask, out: shown, in: reversed, via, declared, implied,
-      count: mask.filter(Boolean).length,
       links: shown.reduce((sum, uses) => sum + uses.length, 0),
       scc: scc(shown),
     };
@@ -245,17 +240,9 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
   function cone(v, i, direction, maxDepth) {
     const next = direction === 'needs' ? v.out : v.in;
     const distance = new Map([[i, 0]]);
-    let last = [i];
-    for (let d = 1; d <= maxDepth && last.length; d++) {
-      const reached = [];
-      for (const a of last) {
-        for (const b of next[a]) {
-          if (distance.has(b)) continue;
-          distance.set(b, d);
-          reached.push(b);
-        }
-      }
-      last = reached;
+    for (const [a, d] of distance) {               // grows while it is walked, the nearest first
+      if (d >= maxDepth) break;
+      for (const b of next[a]) if (!distance.has(b)) distance.set(b, d + 1);
     }
     return distance;
   }

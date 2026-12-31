@@ -20,7 +20,7 @@
   /* text and lines, from strong to weak */
   --fg: light-dark(#171c26, #e6e9ef);
   --muted: light-dark(#5d6779, #9aa4b5);
-  --faint: light-dark(#8a93a3, #6f7a8c);
+  --faint: light-dark(#646e80, #808b9c);         /* 4.5:1 on each of the backgrounds above */
   --line-strong: light-dark(#c3cad6, #3b4352);
   --line: light-dark(#dfe3ea, #272d39);
 
@@ -133,6 +133,7 @@ details > :not(summary) { margin-top: 8px; }
   content: "";
 }
 .toggle[aria-pressed="true"] { color: var(--fg); }
+:is(.seg, .set) button:disabled, .toggle:disabled { opacity: .5; cursor: default; }
 .toggle[aria-pressed="true"]::before { background: var(--accent); border-color: var(--accent); }
 .icon {
   flex: none;
@@ -182,33 +183,48 @@ details > :not(summary) { margin-top: 8px; }
 #project > button:hover { border-color: var(--accent); color: var(--accent); }
 #project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chev { font-size: 10px; }
+/* a site of one project (tools/website.py): there is nothing to open. The project's name comes first, and LeanBrowse
+ * after it, small and grey. */
+[data-site] :is(.chev, #empty) { display: none; }
+[data-site] [data-panel="side"] { order: -3; }
+[data-site] #project { order: -2; }
+[data-site] #project > button {
+  padding-inline: 4px; max-width: min(420px, 100%);
+  border-color: transparent; color: var(--fg);
+  font-size: 15px; font-weight: 650;
+}
+[data-site] .brand { order: -1; font-size: 12px; font-weight: 450; letter-spacing: 0; white-space: nowrap; }
+[data-site] .logo-link { display: flex; align-items: center; gap: 5px; color: var(--muted); }
+[data-site] .logo-link:hover { color: var(--accent); }
+[data-site] .logo { width: 16px; height: 16px; border-radius: 4px; background: var(--muted); font-size: 13px; }
 #project-menu {
   position: absolute; top: 38px; left: 0; z-index: 40;
   width: min(320px, calc(100vw - 24px)); padding: 6px;
+  max-height: calc(100vh - 60px); overflow-y: auto;
   background: var(--surface); border: 1px solid var(--line-strong); border-radius: 10px;
   box-shadow: var(--shadow);
 }
 #project-menu button { display: grid; width: 100%; text-align: left; padding: 8px 10px; border-radius: 7px; }
 #project-menu button:hover { background: var(--sunk); }
 #project-menu small { color: var(--muted); }
-/* under “Open a folder…”, here and on the start screen: what opening a folder takes, the faster way, and the cached
-   copy that keeps a project in the menu */
+/* under “Open a folder…”, here and on the start screen: that a copy is kept, what opening a folder takes, and
+   the faster ways */
 .open-note { color: var(--muted); font-size: 12px; }
 #project-menu .open-note { margin: 0 10px 6px; }
 /* a link here is never broken in two. 700, not 650: at 650 Safari's engine breaks the lines with narrower letters
    than it draws, and on the start screen, 1440 px wide, the note reached past its box */
 .faster { font-weight: 700; white-space: nowrap; }
 #views { display: flex; background: var(--sunk); border-radius: 8px; padding: 3px; }
-#views button { padding: 4px 14px; border-radius: 6px; color: var(--muted); font-weight: 550; }
+#views button { padding: 4px 14px; border-radius: 6px; color: var(--muted); font-weight: 550; white-space: nowrap; }
 #views button[aria-selected="true"] {
   background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px rgb(0 0 0 / .12);
 }
 #search-btn {
   display: flex; align-items: center; gap: 18px;
-  padding: 5px 8px 5px 12px; min-width: 0;
+  padding: 5px 8px 5px 12px; flex: none;
   border: 1px solid var(--line); border-radius: 8px; color: var(--faint); background: var(--bg);
 }
-#search-btn span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#search-btn span { white-space: nowrap; }
 #search-btn:hover { border-color: var(--line-strong); color: var(--muted); }
 .spacer { flex: 1; }
 .spin {
@@ -248,6 +264,7 @@ body.busy .spin { opacity: 1; animation: spin .7s linear infinite; }
 }
 .orow .ot { flex: 1; min-width: 0; }
 .orow em { font-style: normal; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.o.cur > .orow em { color: inherit; }
 .tw { width: 12px; flex: none; align-self: center; height: 12px; position: relative; border-radius: 3px; }
 .tw::before {
   position: absolute; left: 3px; top: 2px;
@@ -264,9 +281,9 @@ body.busy .spin { opacity: 1; animation: spin .7s linear infinite; }
 .canvas {
   position: absolute; inset: 0;
   overflow: hidden; overflow: clip;
-  background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 22px 22px;
   cursor: grab; touch-action: none;
 }
+.canvas, #view-check { background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 22px 22px; }
 .canvas.panning { cursor: grabbing; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
 .canvas.anim .world, .canvas.anim .items > * {
@@ -313,6 +330,8 @@ g .dotted { stroke-dasharray: .1 5; stroke-linecap: round; }
   animation: pop .28s backwards;
 }
 /* backwards, not both: a fill after the end would hold opacity at 1, over the fading of a selection (.has-sel) */
+/* each box that fades in is a layer of its own for the browser: with hundreds, that takes seconds */
+.canvas.many .items > * { animation: none; transition: none; }
 @keyframes pop { from { opacity: 0; } to { opacity: 1; } }
 .grp.cl { border-style: dashed; }
 .grp:not(.open) {
@@ -382,8 +401,7 @@ g .dotted { stroke-dasharray: .1 5; stroke-linecap: round; }
 .badge.used { background: var(--used); right: 16px; }
 
 /* ---------- Map and Focus: results ----------
- * The shape says the kind; the colour, what the settings ask for. t0: main, t2: supporting or private. --s: the hint
- * `size`. */
+ * The shape says the kind; the colour, what the settings ask for. t0: main, t2: supporting. --s: the hint `size`. */
 .nd {
   --s: 1;
   position: absolute; left: 0; top: 0; z-index: 60;
@@ -399,7 +417,8 @@ g .dotted { stroke-dasharray: .1 5; stroke-linecap: round; }
 .nd > span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .nd:is(.k-definition, .k-structure) { border-radius: 6px; }
 .nd.t0 { border-width: 2px; font-weight: 650; background: var(--surface); border-color: var(--c); }
-.nd.t2 { border-style: dashed; color: var(--muted); }
+.nd:is(.t2, .private) { border-style: dashed; }
+.nd.t2 { color: var(--muted); }
 .by-progress .nd { background: color-mix(in oklab, var(--c) 16%, var(--surface)); }       /* progress: a stronger fill */
 .nd.sorry { box-shadow: 0 0 0 2px var(--warn); }
 .nd:hover { border-color: var(--accent); box-shadow: var(--shadow); }
@@ -486,6 +505,7 @@ g .dotted { stroke-dasharray: .1 5; stroke-linecap: round; }
 }
 .from-text[open] { border-radius: 8px 8px 0 0; }
 .from-text summary { font-weight: 600; }
+.from-text summary::before { width: 10px; }     /* one width for ▸ and ▾, which some fonts draw apart */
 .from-text:hover, .from-text:hover > div { border-color: var(--warn); }
 .from-text > div {
   position: absolute; top: 100%; left: -1px; right: -1px;
@@ -523,6 +543,28 @@ g .dotted { stroke-dasharray: .1 5; stroke-linecap: round; }
   background: var(--accent); color: var(--on-accent); border-radius: 8px;
   font-weight: 600;
 }
+
+/* what the page is doing while it opens a project: over all of the page, after a moment, so that a small project opens
+ * without a flash. Opacity and rotation keep moving while the reader is at work. */
+#loading {
+  position: fixed; inset: 0; z-index: 100;
+  display: grid; place-content: center;
+  padding: 24px;
+  background: rgb(10 14 22 / .42);
+  animation: appear .15s .25s both;
+}
+#loading > div {
+  display: grid; justify-items: center; gap: 18px;
+  padding: 32px 36px 22px; max-width: 46ch;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow);
+  text-align: center;
+}
+#loading p { margin: 0; font-size: 15px; }
+#loading .spin { width: 72px; height: 72px; border-width: 6px; opacity: 1; animation: spin 1s linear infinite; }
+#loading button { padding: 5px 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); }
+#loading button[hidden] { display: block !important; visibility: hidden; }          /* so that the circle does not jump */
+#loading button:hover { border-color: var(--line-strong); color: var(--fg); }
+@keyframes appear { from { opacity: 0; } }
 
 /* ---------- Pieces of text in the details panel, in Read and in cards ---------- */
 .crumbs { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px 6px; }
@@ -571,6 +613,7 @@ g .dotted { stroke-dasharray: .1 5; stroke-linecap: round; }
  * beside the name, the name's negative margin takes the indent back, so a link on one line is as it was */
 .lk > span:not(:last-child) { margin-right: -23.1px; }
 .lk small { margin-left: 23.1px; }
+.lk:hover small { color: inherit; }
 
 /* remarks */
 .none { color: var(--faint); font-size: 12.5px; margin: 0; }
@@ -757,6 +800,59 @@ summary:has(.src) { flex-wrap: wrap; row-gap: 0; }
 #read-body :is(h1, h2, h3, h4, h5) span { color: var(--faint); font-weight: 500; margin-right: 4px; }
 #read-body p { margin: 0 0 12px; }
 
+/* ---------- To check ---------- */
+#view-check { overflow: auto; padding: 22px 28px 80px; background-color: var(--bg); background-attachment: local; }
+#view-check h1 { margin: 0 0 8px; font-size: 24px; letter-spacing: -.02em; line-height: 1.2; }
+#view-check h2 { margin: 26px 0 8px; font-size: 18px; }
+#view-check h3 {
+  margin: 18px 0 8px;
+  color: inherit;
+  font-size: 14px; letter-spacing: 0; text-transform: none;
+}
+#view-check :is(h2, h3) small { margin-left: 4px; color: var(--muted); font-size: 12.5px; font-weight: 500; }
+#view-check p { max-width: 720px; margin: 0 0 6px; }
+#view-check p + .card-grid { margin-top: 10px; }
+/* no words on the dots */
+#view-check > :is(h1, p), #check-body > section > :is(h2, h3, p) {
+  width: fit-content; padding-inline: 6px; margin-inline: -6px;
+  background: var(--bg);
+}
+#view-check [data-act] { color: var(--accent); }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 10px; }
+.card-grid .nd {
+  position: relative; z-index: auto;
+  align-content: start; padding-block: 7px;
+  animation: none; font-size: 13px;
+}
+.card-grid .nd > span { white-space: normal; overflow-wrap: anywhere; }
+.card-grid .nd small { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.card-grid .nd small code { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; font-size: 11px; }
+.module, .untagged {
+  padding: 7px 10px; min-width: 0;
+  border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface);
+  color: var(--muted); font-size: 12px; overflow-wrap: anywhere;
+}
+.module code { font-size: 12.5px; }
+.module > code { color: var(--fg); }
+/* the script puts the focus there, for Tab to go on from */
+:is(#untagged, #libraries, #detail-body, #read-body):focus { outline: none; }
+/* the button of an untagged declaration covers its whole box, but for the link to its place */
+.untagged { position: relative; }
+.untagged:hover { border-color: var(--accent); }
+.untagged button { text-align: left; }
+.untagged button::after { position: absolute; inset: 0; border-radius: inherit; content: ""; }
+.untagged code { color: var(--fg); font-size: 12.5px; font-weight: 500; }
+.untagged > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.untagged a { position: relative; z-index: 1; }
+.by-file { min-width: 0; padding: 5px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
+.by-file[open] { grid-column: 1 / -1; padding-bottom: 10px; }
+.by-file summary { overflow-wrap: anywhere; }
+.by-file[open] summary { margin-bottom: 6px; }
+.by-file summary code { font-size: 12px; }
+.by-file summary :is(small, .pill) { white-space: nowrap; }
+.by-file summary small { color: var(--muted); }
+.module ul { margin: 0; padding: 0; list-style: none; }
+
 /* .rc: the card of a result */
 .rc {
   padding: 12px 16px; margin: 12px 0; min-height: 86px; scroll-margin: 80px;
@@ -884,7 +980,6 @@ li[data-g] .pn { font-family: var(--sans); font-weight: 600; margin-left: 44px; 
   font-size: 15px;
 }
 #toast:not(.stays) button { display: none; }
-#toast:not(.stays) .faster { color: inherit; text-decoration: underline; }   /* on the dark message, as clear */
 
 /* ---------- Settings ---------- */
 #settings {
@@ -939,7 +1034,8 @@ li[data-g] .pn { font-family: var(--sans); font-weight: 600; margin-left: 44px; 
 }
 
 /* ---------- Smaller windows ----------
- * ≤1400px: the top bar drops its two text labels, and the project's pill narrows, so that it stays on one line.
+ * ≤1400px: the top bar drops its two text labels, and the view tabs and the project's pill narrow, so that it stays
+ *          on one line.
  * ≤1180px: Contents becomes a drawer over the stage; “how much to draw” moves into Settings.
  * ≤820px:  the details panel becomes a sheet at the bottom, and the logo goes.
  * ≤560px:  the view tabs take a line of their own, and the project's name what the buttons leave of the first. */
@@ -947,8 +1043,13 @@ li[data-g] .pn { font-family: var(--sans); font-weight: 600; margin-left: 44px; 
   .brand { font-size: 0; gap: 0; }
   #search-btn span { display: none; }
   #search-btn { gap: 0; padding: 5px 8px; }
+  #views button { padding-inline: 10px; }
   #project > button { max-width: min(250px, 100%); }
+  /* a site's “Powered by LeanBrowse” takes two short lines, and leaves the room to the project's name */
+  [data-site] .logo-link { width: min-content; white-space: normal; font-size: 10.5px; line-height: 1.15; }
+  [data-site] .logo { flex: none; }
 }
+@media (min-width: 1181px) and (max-width: 1250px) { [data-site] .logo-link { font-size: 0; } }
 @media (max-width: 1180px) {
   body { grid-template-columns: minmax(0, 1fr) var(--detail-w); --detail-w: 360px; }
   #side { z-index: 30; width: min(300px, 86vw); box-shadow: var(--shadow); }
@@ -972,6 +1073,7 @@ li[data-g] .pn { font-family: var(--sans); font-weight: 600; margin-left: 44px; 
   #project > button { padding: 4px 8px; }
   #project-name { max-width: 110px; }
   #read-body { padding: 18px 16px 60px; }
+  #view-check { padding: 16px 16px 60px; }
 }
 @media (max-width: 560px) {
   #top { flex-wrap: wrap; }

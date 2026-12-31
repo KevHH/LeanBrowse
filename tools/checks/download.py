@@ -1,10 +1,10 @@
 """Checks of the download that tools/release.py packages. It holds exactly the files listed there, with docs.html;
 tools/release.py refuses a package that is not right. Opened from disk, the package's page links to the documents in
 docs.html, beside it, and not to their Markdown, and each link opens the right document there; the logo of docs.html
-leads to the LeanBrowse website, in a new tab; neither page asks for anything outside the package; and packaging
-leaves LeanBrowse's own files as they are. The rest of docs.html, from disk, is checked in demo_site.py
-(docs_in_download). check.py runs these only when tools/release.py and tools/docs_html.py are there: a download has
-neither.
+leads to the LeanBrowse website, in a new tab; neither page asks for anything outside the package; both have
+LeanBrowse's icon for the tab, from the package, also through its tools/serve.py; and packaging leaves LeanBrowse's
+own files as they are. The rest of docs.html is checked in demo_site.py. check.py runs these only when
+tools/release.py and tools/docs_html.py are there: a download has neither.
 """
 import hashlib
 import os
@@ -15,10 +15,12 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from unittest.mock import patch
 
 import release
-from checks.common import (ROOT, VERSO_SAMPLE, check, choose_folder, focus_shows, is_logo_link, logo_links,
-                           new_page, no_errors, opens_in_new_tab, wait_until, watch, write_tree)
+from checks.common import (ROOT, VERSO_SAMPLE, check, choose_folder, focus_shows, has_tab_icons, is_logo_link,
+                           logo_links, new_page, no_errors, opens_in_new_tab, read_text, serving, tab_icons, wait_until,
+                           watch, write_tree)
 
 # a link of the page that leads to a document, as written in LeanBrowse's folder or in the package
 TO_A_DOCUMENT = re.compile(r'(^|/)docs/[\w-]+\.md|(^|/)docs\.html(#|$)')
@@ -57,7 +59,7 @@ def download_checks(browser):
             else:
                 print('(this copy of LeanBrowse is no git clone, or git cannot be run: the checks that tools/release.py '
                       'takes only committed files were skipped)')
-            published_map_has_docs(folder, tmp)
+            published_map(folder, tmp)
             sources_of_the_repository(folder, tmp)
         links = page_links(browser, folder, tmp)
         for link in sorted(links):
@@ -66,6 +68,7 @@ def download_checks(browser):
         logo_in_docs(browser, folder)
         search_in_docs(browser, folder)
         search_keeps_its_state(browser, folder)
+        icons_in_download(browser, folder)          # last: its tools/serve.py may write bytecode into the package
 
 
 # files of LeanBrowse's folder that a download must not hold: the owner's, the website's, and what makes a release
@@ -129,18 +132,26 @@ def wrong_packages_refused(folder, tmp):
         said[fault] = refusal(release.verify, copy, held, addresses)
         check(named in said[fault], 'tools/release.py refuses a package with %s (%s)' % (fault, said[fault][-90:]))
     check(not refusal(release.verify, folder, held, good), 'tools/release.py accepts the package it made')
+    out, point_to_docs = os.path.join(tmp, 'out-wrong'), release.docs_html.point_to_docs
+    with patch.object(release.docs_html, 'point_to_docs', lambda *given: point_to_docs(*given) + ['docs.html#nowhere']):
+        said = refusal(release.package, out, True)
+    check('nowhere' in said and not os.path.exists(release.package_folder(out)),
+          'it checks each package before it names it: a wrong one is not made (%s)' % said[-90:])
 
     root = os.path.join(tmp, 'with-link')               # LeanBrowse's folder, as if a file of it were a link
     for name in release.GOES_IN:
         write_tree(root, {name.rstrip('/').replace('*', 'a') + ('/a.txt' if name.endswith('/') else ''): 'a\n'})
     os.remove(os.path.join(root, 'tools', 'serve.py'))
     os.symlink(os.path.join(root, 'README.md'), os.path.join(root, 'tools', 'serve.py'))
-    shown, release.ROOT = release.ROOT, root
-    try:
+    with patch.object(release, 'ROOT', root):
         said = refusal(release.files_of, release.GOES_IN)
-    finally:
-        release.ROOT = shown
     check('symbolic link' in said, 'tools/release.py refuses a symbolic link among the files that go in (%s)' % said)
+
+
+def git_says(untracked=(), changed=()):
+    """While it lasts, tools/release.py takes these files for what git does not keep, and for what has changed since the
+    last commit; none, if not given, whatever the work of today has left."""
+    return patch.multiple(release, untracked=lambda names: list(untracked), changed=lambda names: list(changed))
 
 
 def is_git_clone():
@@ -155,30 +166,30 @@ def command_makes_zip(tmp):
     name = 'LeanBrowse-v' + release.docs_html.citation()['version']
     folder, archive = os.path.join(out, name), os.path.join(out, name + '.zip')
     stray = 'js/app/details.js.orig'
-    shown = release.untracked, release.changed
-    release.untracked, release.changed = (lambda names: [stray]), (lambda names: [])  # as if an editor left that
-    try:
+    with git_says(untracked=[stray]):                                      # as if an editor left that
         not_kept = refusal(release.main, [out])
-    finally:
-        release.untracked, release.changed = shown
     check(stray in not_kept and not os.path.exists(folder),
           'tools/release.py takes only files that git keeps, and refuses one it does not (%s)' % not_kept[-70:])
     inside = os.path.join(ROOT, 'out-of-a-check')
     check('inside LeanBrowse' in refusal(release.main, [inside]) and not os.path.exists(inside),
           'tools/release.py puts nothing inside LeanBrowse’s folder, where the next package would take it in')
 
-    shown = release.untracked, release.changed
-    release.untracked = release.changed = lambda names: []                 # the work of today, not yet committed
-    try:
+    theirs = {name + '.part/notes.txt': 'not the package’s\n', name + '.zip.part': 'not the zip’s\n'}
+    write_tree(out, theirs)
+    with git_says():
         said = refusal(release.main, [out])
-    finally:
-        release.untracked, release.changed = shown
     held = sorted(name + '/' + os.path.relpath(os.path.join(parent, file), folder).replace(os.sep, '/')
                   for parent, _, files in os.walk(folder) for file in files)
     zipped = sorted(zipfile.ZipFile(archive).namelist()) if os.path.exists(archive) else []
     check(not said and held and zipped == held,
           'python3 tools/release.py OUT makes OUT/%s/ and OUT/%s.zip, which holds the same %d files%s'
           % (name, name, len(held), ' (%s)' % said if said else ''))
+    lost = [path for path, text in theirs.items()
+            if not os.path.exists(os.path.join(out, path)) or read_text(out, path) != text]
+    left = sorted(set(os.listdir(out)) - {name, name + '.zip', name + '.part', name + '.zip.part'})
+    check(not lost and not left, 'tools/release.py leaves the files of OUT that are not its own, also one named as a '
+                                 'half-made package, and none of its own but the two%s'
+          % (': lost %s, left %s' % (lost, left) if lost or left else ''))
     again = refusal(release.main, [out])
     shutil.rmtree(folder)
     once_more = refusal(release.main, [out])
@@ -187,34 +198,35 @@ def command_makes_zip(tmp):
 
 
 def only_what_is_committed(tmp):
-    """A file that git keeps but that has changed since the last commit is refused, as one that git does not keep
-    is: a release is made from a commit. Tried in a git folder of its own, whatever LeanBrowse's folder holds now."""
+    """A file that git keeps but that has changed or gone since the last commit is refused, as one that git does not
+    keep is: a release is made from a commit. Tried in a git folder of its own, whatever LeanBrowse's folder holds now."""
     repo = os.path.join(tmp, 'committed')
-    write_tree(repo, {'kept.txt': 'one\n', 'edited.txt': 'one\n'})
+    write_tree(repo, {'kept.txt': 'one\n', 'edited.txt': 'one\n', 'gone.txt': 'one\n', 'moved.txt': 'two\n'})
 
     def git(*arguments):
         return subprocess.run(['git', '-C', repo, '-c', 'user.name=check', '-c', 'user.email=check@example.invalid',
                                '-c', 'commit.gpgsign=false'] + list(arguments), capture_output=True).returncode
-    made = [git('init', '-q'), git('add', '.'), git('commit', '-q', '-m', 'one')]
+    made = [git('init', '-q'), git('config', 'diff.renames', 'true'), git('add', '-f', '.'),
+            git('commit', '-q', '-m', 'one')]
     write_tree(repo, {'edited.txt': 'two\n', 'new.txt': 'new\n'})
+    os.remove(os.path.join(repo, 'gone.txt'))
+    moved = git('mv', 'moved.txt', 'elsewhere.txt')                   # gone too, though git calls it a renaming
     names = ['kept.txt', 'edited.txt', 'new.txt']
-    out = os.path.join(tmp, 'out-changed')
-    shown = release.untracked, release.changed
-    release.untracked, release.changed = (lambda names: []), (lambda names: ['index.html'])
-    try:
+    out, sources = os.path.join(tmp, 'out-changed'), os.path.join(tmp, 'sources-changed')
+    with git_says(changed=['index.html']):
         said = refusal(release.main, [out])
-    finally:
-        release.untracked, release.changed = shown
-    check(made == [0, 0, 0] and release.changed(names, repo) == ['edited.txt']
-          and release.untracked(names, repo) == ['new.txt'] and 'index.html' in said and not os.path.exists(out),
-          'tools/release.py takes only what was last committed: it refuses a file that git keeps but that has changed '
-          'since, as well as one that git does not keep, and leaves nothing behind (%s)' % said[:70])
+        said_of_sources = refusal(release.main, ['--sources', sources])
+    check(made + [moved] == [0] * 5 and release.changed(names, repo) == ['edited.txt', 'gone.txt', 'moved.txt']
+          and release.untracked(names, repo) == ['new.txt'] and 'index.html' in said and 'index.html' in said_of_sources
+          and not os.path.exists(out) and not os.path.exists(sources),
+          'tools/release.py, also with --sources, takes only what was last committed: it refuses a file that git keeps '
+          'but that has changed or gone since, as well as one that git does not keep, and leaves nothing behind (%s)' % said[:70])
 
 
 def sources_of_the_repository(folder, tmp):
     """--sources puts into a new folder the files of the public repository: the package's, but with no docs.html and
     the page's links to the Markdown as in LeanBrowse's folder, and what makes the package, the website's files,
-    checks.yml and .gitignore. It refuses a folder that is not empty."""
+    checks.yml, the form for reporting a problem and .gitignore. It refuses a folder that is not empty."""
     def files(top):
         return sorted(os.path.relpath(os.path.join(parent, name), top).replace(os.sep, '/')
                       for parent, _, names in os.walk(top) for name in names)
@@ -223,13 +235,9 @@ def sources_of_the_repository(folder, tmp):
         with open(os.path.join(top, *name.split('/')), 'rb') as f:
             return f.read()
     out = os.path.join(tmp, 'sources')
-    shown = release.untracked, release.changed
-    release.untracked = release.changed = lambda names: []                 # the work of today, not yet committed
-    try:
+    with git_says():
         said = refusal(release.main, ['--sources', out])
         again = refusal(release.main, ['--sources', out])
-    finally:
-        release.untracked, release.changed = shown
     held = files(out) if os.path.isdir(out) else []
     wanted = sorted((set(files(folder)) - {release.DOCS}) | set(release.MAKERS) | set(release.REPOSITORY_ONLY))
     page = [name for name in held if name == 'index.html' or name.startswith('js/')]
@@ -237,32 +245,34 @@ def sources_of_the_repository(folder, tmp):
           and all(text(out, name) == text(ROOT, name) for name in page),
           'python3 tools/release.py --sources OUT puts the %d files of the public repository into OUT: the '
           'package’s with the page’s links to the Markdown and no docs.html, what makes the package, the website’s '
-          'files, checks.yml and .gitignore%s' % (len(held), ' (%s)' % said if said else ''))
+          'files, checks.yml, the form for problems and .gitignore%s' % (len(held), ' (%s)' % said if said else ''))
 
 
-def published_map_has_docs(folder, tmp):
-    """“Publish a map” from the package, with its own tools/website.py on its example, takes docs.html along, and
-    its pictures: the published page links to the documents there, and each link names a part of that docs.html."""
+def published_map(folder, tmp):
+    """“Publish a map” from the package, with its own tools/website.py on a built project: the site leaves docs.html
+    out, and each of its links to the documents, on LeanBrowse's own website, names a part of that docs.html."""
     out = os.path.join(tmp, 'map')
     # -B: no bytecode (tools/__pycache__) written into the package, whose files the checks after this one compare
     command = [sys.executable, '-B', os.path.join(folder, 'tools', 'website.py'), out,
-               os.path.join(folder, 'examples', 'first-project')]
+               os.path.join(folder, 'tools', 'fixtures', 'compiled')]
     run = subprocess.run(command, capture_output=True, text=True, timeout=120)
-    docs = os.path.join(out, release.DOCS)
-    ids = set(re.findall(r'\bid="([^"]+)"', open(docs, encoding='utf-8').read())) if os.path.exists(docs) else set()
-    scripts = [os.path.join(parent, name) for parent, _, names in os.walk(os.path.join(out, 'js'))
-               for name in names if name.endswith('.js')]
-    links = []
-    for path in [os.path.join(out, 'index.html')] + scripts:
-        if os.path.exists(path):
-            links += re.findall(r'docs\.html#([\w/-]+)', open(path, encoding='utf-8').read())
+    with open(os.path.join(folder, release.DOCS), encoding='utf-8') as f:
+        ids = set(re.findall(r'\bid="([^"]+)"', f.read()))
+    links, near = [], []
+    for parent, _, names in os.walk(out):
+        for name in names:
+            if name == 'index.html' or name.endswith('.js') and os.path.basename(parent) in ('js', 'app'):
+                with open(os.path.join(parent, name), encoding='utf-8') as f:
+                    text = f.read()
+                links += re.findall(r'https://[^"\'#]+/docs\.html#([\w/-]+)', text)
+                near += re.findall(r'["\']docs\.html#[\w/-]+', text)
     missing = sorted(set(link for link in links if link not in ids))
-    check(run.returncode == 0 and ids and os.path.isdir(os.path.join(out, 'docs', 'images')) and links
-          and not missing,
-          '“Publish a map” from the download (its tools/website.py) takes docs.html and its pictures along, and '
-          'each of the %d links to the documents names a part of it%s'
-          % (len(links), ' (%s)' % ('missing: %s' % missing[:3] if missing else (run.stderr or run.stdout)[-150:])
-             if run.returncode or not ids or missing else ''))
+    check(run.returncode == 0 and links and not near and not missing
+          and not os.path.exists(os.path.join(out, release.DOCS)),
+          '“Publish a map” from the download (its tools/website.py) leaves docs.html out, and each of its %d links to '
+          'the documents on LeanBrowse’s website names a part of docs.html%s'
+          % (len(links), ' (%s)' % (near or missing[:3] or (run.stderr or run.stdout)[-150:])
+             if run.returncode or near or missing else ''))
 
 
 def opened(browser, folder, name):
@@ -318,7 +328,7 @@ def page_links(browser, folder, tmp):
 
 def document_shown(browser, folder, link, where):
     """Follow a link of the page to docs.html: the document it names is shown, alone, with its title, at the heading
-    it names, from the package alone. (demo_site.py's docs_in_download checks the rest of docs.html.)"""
+    it names, from the package alone, with the maths of all of them typeset."""
     page, errors, outside, failed = opened(browser, folder, link)
     key, _, heading = link.partition('#')[2].partition('/')
     with open(os.path.join(folder, 'docs', 'README.md' if key == 'overview' else key + '.md'), encoding='utf-8') as f:
@@ -327,12 +337,14 @@ def document_shown(browser, folder, link, where):
         const shown = [...document.querySelectorAll('article.doc')].filter(article => !article.hidden);
         const there = document.getElementById(target);
         return { shown: shown.map(article => article.id), title: document.title,
-                 inside: !!there && shown.length === 1 && shown[0].contains(there) };
+                 inside: !!there && shown.length === 1 && shown[0].contains(there),
+                 raw: [...document.querySelectorAll('.doc .math')].filter(e => !e.querySelector('.katex')).length };
     }''', key + ('/' + heading if heading else ''))
-    right = seen['shown'] == [key] and seen['inside'] and seen['title'].startswith(title + ' · ')
+    right = (seen['shown'] == [key] and seen['inside'] and seen['title'].startswith(title + ' · ')
+             and not seen['raw'])
     check(right and not outside and not failed,
           'the link to %s in %s opens the download’s docs.html at that document, alone, titled “%s”, at its '
-          'heading, and nothing outside the package is asked for%s'
+          'heading, its maths typeset, and nothing outside the package is asked for%s'
           % (link, where, title, '' if right and not outside and not failed else ' (%s)' % [seen, outside, failed]))
     no_errors(errors)
     page.close()
@@ -419,6 +431,19 @@ def logo_in_docs(browser, folder):
                                                 else ': %s' % [focus[1], clicked, outside, failed]))
     no_errors(errors)
     page.close()
+
+
+def icons_in_download(browser, folder):
+    """The download's index.html and docs.html declare LeanBrowse's icon for the browser's tab, and each icon, a file
+    of the package, loads and decodes under the page's own policy: opened from disk, and through the download's own
+    tools/serve.py, which serves docs.html beside index.html."""
+    with serving(os.path.join(folder, 'examples', 'first-project'), home=folder) as (served, _, _):
+        for name, address in (('index.html', served), (release.DOCS, served.split('?')[0] + release.DOCS)):
+            for how, url in (('opened from disk', pathlib.Path(folder, name).as_uri()),
+                             ('through its tools/serve.py', address)):
+                is_right, seen = has_tab_icons(tab_icons(browser, url))
+                check(is_right, 'the download’s %s, %s, declares LeanBrowse’s icon for the tab, and each of its '
+                                'files loads and decodes under the page’s own policy%s' % (name, how, seen))
 
 
 SEARCHED = 'PUBLISH map'                               # two words, in any case, that the heading "Publish a map" holds

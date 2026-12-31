@@ -36,31 +36,49 @@
    * `depHashOf(module)` gives the depHash of the module's build if it and the modules it imports are built from
    * their text as it is now, null if not, undefined if the traces cannot tell; the trace of the module's compiled
    * blueprint names the depHash of the build it was written from. Where they cannot, the dates decide, for all
-   * those modules at once (isOutOfDate). Returns { state, stale, byLabel }:
-   *   state    'used' when all of it is used, 'partial' when only some is; but when what is used gives no
-   *            result, or none of it is used, 'stale' if some of it is out of date, else 'none', as when there
-   *            is none
-   *   stale    { modules: those not used, byDates: whether the dates decided that for one of them }
+   * those modules at once (isOutOfDate). `tagging`: the files that hold or tag results, each { module, path }.
+   * Returns { state, stale, uncompiled, byLabel }:
+   *   state    'used' when all of it is used and no file of `tagging` lacks its part, 'partial' when only some is or
+   *            one does; but when what is used gives no result, or none of it is used, 'stale' if some of it is out of
+   *            date, else 'none', as when there is none
+   *   stale    { modules: those not used, byDates: whether the dates decided that for one of them, isIncomplete:
+   *            whether one lacks the file of a result, or its end, which could hold a link or a sorry that the text
+   *            does not show }
+   *   uncompiled  the paths in `tagging` whose module has nothing in it, though other modules have
    *   byLabel  Map(label → { statementUses, proofUses, isFinished }), with the labels of the results used
    */
-  function readCompiledBlueprint(files, lakeRoot, depHashOf) {
+  function readCompiledBlueprint(files, lakeRoot, depHashOf, tagging) {
     const folder = lakeRoot + Config.COMPILED;
+    const isPart = path => path.includes('.artifacts/', folder.length);
     const inFolder = files.filter(({ path }) => path.startsWith(folder) && Config.isBuildFile(path, lakeRoot));
-    const parts = inFolder.filter(({ path }) => path.endsWith('.tex'));
+    const parts = inFolder.filter(({ path }) => path.endsWith('.tex') && isPart(path));
     const byLabel = new Map();
-    const stale = { modules: [], byDates: false };
-    if (!parts.length) return { state: 'none', stale, byLabel };
+    const stale = { modules: [], byDates: false, isIncomplete: false };
     // A/B.tex.trace and A/B.artifacts/label.tex → A.B
     const moduleOf = (path, end) => path.slice(folder.length, end).split('/').join('.');
     const writtenFrom = new Map(inFolder.filter(({ path }) => path.endsWith('.tex.trace'))
       .map(({ path, text }) => [moduleOf(path, -'.tex.trace'.length), Parser.readTrace(text).depHash]));
     const partsOf = new Map();
     for (const part of parts) {
-      const module = moduleOf(part.path, part.path.indexOf('.artifacts/'));
+      const module = moduleOf(part.path, part.path.indexOf('.artifacts/', folder.length));
       if (!partsOf.has(module)) partsOf.set(module, []);
       partsOf.get(module).push(part);
     }
+    const incomplete = new Set(inFolder       // see withoutLeftovers() in config.js
+      .filter(({ path, text }) => path.endsWith('.tex') && !isPart(path) && text.startsWith(Config.MISSING))
+      .map(({ path }) => moduleOf(path, -'.tex'.length)));
+    for (const [module, moduleParts] of partsOf) {
+      if (moduleParts.some(({ text }) => isCutShort(text))) incomplete.add(module);
+    }
+    if (!parts.length && !incomplete.size) return { state: 'none', stale, uncompiled: [], byLabel };
+    const uncompiled = [...new Set(tagging.filter(({ module }) => !partsOf.has(module) && !incomplete.has(module))
+      .map(({ path }) => path))].sort();
     const isDatedOut = isOutOfDate(parts, files);
+    for (const module of incomplete) {
+      stale.modules.push(module);
+      stale.isIncomplete = true;
+      partsOf.delete(module);
+    }
     for (const [module, moduleParts] of partsOf) {
       const built = depHashOf(module), from = writtenFrom.get(module);
       const byDates = built !== null && (built === undefined || !from);
@@ -75,8 +93,8 @@
       }
     }
     // files that give no result are no evidence: then the page says that all the arrows come from the text
-    if (!byLabel.size) return { state: stale.modules.length ? 'stale' : 'none', stale, byLabel };
-    return { state: stale.modules.length ? 'partial' : 'used', stale, byLabel };
+    if (!byLabel.size) return { state: stale.modules.length ? 'stale' : 'none', stale, uncompiled, byLabel };
+    return { state: stale.modules.length || uncompiled.length ? 'partial' : 'used', stale, uncompiled, byLabel };
   }
 
   /**
@@ -106,6 +124,15 @@
     known.isFinished = known.isFinished && isFinished;
   }
 
+  /** Whether the file of a result lacks its end: LeanArchitect always closes the statement, and the proof after it.
+   *  A file that does not begin like one is no such file, unless it is empty or cut inside its first line. */
+  function isCutShort(text) {
+    const begin = /^\\begin\{([^{}]+)\}/.exec(text), lines = text.trimEnd().split(/\r?\n/);
+    if (!begin) return (lines.length === 1 && '\\begin{'.startsWith(lines[0])) || /^\\begin\{[^{}]*$/.test(text);
+    const end = '\\end{' + begin[1] + '}';
+    return !lines.includes(end) || ![end, '\\end{proof}'].includes(lines[lines.length - 1]);
+  }
+
   /** What the file of one result says: { label, statementUses, proofUses, isFinished }, or null. */
   function readResultFile(text) {
     const lines = text.split(/\r?\n/);
@@ -116,7 +143,6 @@
     const statement = readHead(lines, headStart);
     if (statement.label === null) return null;
     const end = '\\end{' + begin[1] + '}';
-    if (!lines.includes(end)) return null;      // cut short: LeanArchitect always closes the environment
     const proofStart = lines.findIndex((line, i) =>
       i > statement.end && line === '\\begin{proof}' && lines[i - 1] === end);
     const proof = proofStart < 0 ? null : readHead(lines, proofStart + 1);
@@ -151,5 +177,5 @@
     return head;
   }
 
-  Object.assign(Parser, { readCompiledBlueprint });
+  Object.assign(Parser, { readCompiledBlueprint, isCutShort });
 })();

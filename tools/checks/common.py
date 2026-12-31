@@ -4,6 +4,7 @@
     open_page, open_folder, ask, …      LeanBrowse in a hidden browser
     long_messages, messages_are_short   blocks of the page's own messages longer than MESSAGE_LIMIT
     logo_links, opens_in_new_tab, …     the logo (⌕), a link to the LeanBrowse website, on each page
+    tab_icons, has_tab_icons            the icon of the browser's tab, on each page
     run_tool, serving                   the tools, such as tools/cache.py and tools/serve.py, run as a user runs them
     copy_scripts                        the files tools/cache.py wrote, to load into a page in place of data/
     write_tree, VERSO_SAMPLE            small projects made for a check
@@ -17,10 +18,8 @@ import pathlib
 import re
 import subprocess
 import sys
-import unicodedata
+import tempfile
 import urllib.parse
-
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 CHECKS =os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(CHECKS)
@@ -28,6 +27,13 @@ ROOT = os.path.dirname(TOOLS)                       # the folder that holds inde
 FIXTURES = os.path.join(TOOLS, 'fixtures')
 EXAMPLE = os.path.join(ROOT, 'examples', 'first-project')
 DISK_URL = pathlib.Path(ROOT, 'index.html').as_uri()
+
+# The Content-Security-Policy of each page, whole: a word added to it can let a project's file run or send something.
+# The website's pages and docs.html ask nothing of another site; index.html may read the lists of library names.
+DOCS_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; "
+               "img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'")
+POLICY = DOCS_POLICY.replace("img-src 'self'", "img-src 'self' data:; connect-src 'self' https:")
+POLICY_OF = "() => (document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]') || {}).content || ''"
 
 failures = []
 
@@ -92,26 +98,15 @@ def open_page(browser, url, console=False, **options):
     return page, errors
 
 
-def set_folder(chooser, folder):
-    """Hand `folder` to the file input that `chooser` opened. Before version 1.65, Playwright can miss the input
-    event it waits for after a folder and time out, although the input holds the folder (microsoft/playwright pull
-    request 43385): after a time-out, only an input that holds exactly the folder's files lets the check carry on.
-    WebKit leaves out each file with a part of its path that starts with a dot, so those may be missing."""
-    try:
-        chooser.set_files(folder)
-    except PlaywrightTimeoutError:
-        files, needed = set(), set()
-        for top, _, names in os.walk(folder):
-            for name in names:
-                parts = os.path.relpath(os.path.join(top, name), folder).split(os.sep)
-                path = unicodedata.normalize('NFC', '/'.join([os.path.basename(folder), *parts]))
-                files.add(path)
-                if not any(part.startswith('.') for part in parts):
-                    needed.add(path)
-        held = {unicodedata.normalize('NFC', path) for path in chooser.element.evaluate(
-            'input => [...input.files].map(file => file.webkitRelativePath)')}
-        if not held or not needed <= held <= files:
-            raise
+# How long a browser may take to list a real project's folder: Chromium took 104 seconds for the 148,212 files of a
+# cliquefree with its .lake, on a busy computer.
+LISTING_MS = 300000
+
+
+def cancel_opening(page):
+    """While a project opens, nothing can be clicked until that is cancelled."""
+    if page.is_visible('#loading'):
+        page.keyboard.press('Escape')
 
 
 def choose_folder(page, folder):
@@ -119,12 +114,26 @@ def choose_folder(page, folder):
     page.click('#project > button')
     with page.expect_file_chooser() as chooser:
         page.click('[data-project="@folder"]')
-    set_folder(chooser.value, folder)
+    chooser.value.set_files(folder, timeout=LISTING_MS)
 
 
 def open_folder(page, folder):
     choose_folder(page, folder)
     wait_until(page, 'isShowingFolder', os.path.basename(folder), timeout=60000)
+
+
+def open_files(page, name, files):
+    """Open a small project of `files`, a dict from path to text, as a folder called `name`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        write_tree(os.path.join(tmp, name), files)
+        open_folder(page, os.path.join(tmp, name))
+
+
+def sooner(*delays):
+    """A script after which the page waits only a tenth of these `delays`, in milliseconds."""
+    return """(() => { const wait = window.setTimeout, delays = %s;
+      window.setTimeout = (run, ms, ...rest) => wait(run, delays.includes(ms) ? ms / 10 : ms, ...rest); })()""" \
+        % list(delays)
 
 
 # The most characters that a block of the page's own messages may hold: a paragraph, an item of a list, or a line of
@@ -215,6 +224,62 @@ def opens_in_new_tab(page, selector):
     return seen
 
 
+# ---------------------------------------------------------------- the icon of the browser's tab
+
+# The icons that each page declares, in this order: [rel, address, sizes, width, height]. The SVG is the logo drawn
+# as shapes; the PNGs are for a browser without SVG icons, and for a phone's home screen.
+ICONS = [['icon', 'css/favicon-32.png', '32x32', 32, 32], ['icon', 'css/favicon.svg', None, 32, 32],
+         ['apple-touch-icon', 'css/apple-touch-icon.png', None, 180, 180]]
+ICON_FILES = tuple(address.rsplit('/', 1)[1] for _, address, *_ in ICONS)
+
+
+def tab_icons(browser, url):
+    """Open `url` and load each icon the page declares into an image of the page, under the page's own
+    Content-Security-Policy, whose img-src Firefox applies to the tab's icon: [[rel, address, sizes, width, height]
+    …], with a width and height of 0 for an icon that does not load and decode; and what went wrong meanwhile with an
+    icon: each address that img-src blocked, each request for an icon that failed, and each message logged as an
+    error or warning that names an icon or the policy."""
+    page = new_page(browser)
+    page.add_init_script('''window.__blockedImages = [];
+        document.addEventListener('securitypolicyviolation', event => {
+          if (event.effectiveDirective === 'img-src') window.__blockedImages.push(event.blockedURI); });''')
+    wrong = []
+
+    def is_icon(address):
+        return urllib.parse.urlsplit(address).path.endswith(ICON_FILES + ('/favicon.ico',))
+    page.on('requestfailed', lambda request: is_icon(request.url) and wrong.append('failed: ' + request.url))
+    page.on('response', lambda answer: is_icon(answer.url) and answer.status >= 400
+            and wrong.append('%d: %s' % (answer.status, answer.url)))
+    named = re.compile('|'.join(map(re.escape, ICON_FILES + ('favicon.ico',))) + r'|Content.Security.Policy|img-src',
+                       re.I)
+    page.on('console', lambda message: message.type in ('error', 'warning') and named.search(message.text)
+            and wrong.append(message.text))
+    page.goto(url)
+    icons = page.evaluate('''async () => {
+        const links = [...document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"]')];
+        const icons = await Promise.all(links.map(async link => {
+          const image = new Image();
+          image.src = link.href;
+          const decoded = await image.decode().then(() => true, () => false);
+          return [link.rel, link.getAttribute('href'), link.getAttribute('sizes'),
+                  decoded ? image.naturalWidth : 0, decoded ? image.naturalHeight : 0];
+        }));
+        await new Promise(resolve => setTimeout(resolve, 300));  // a blocked image is reported a moment later
+        return icons;
+    }''')
+    wrong += ['blocked by img-src: ' + address for address in page.evaluate('window.__blockedImages')]
+    page.close()
+    return icons, wrong
+
+
+def has_tab_icons(found):
+    """Whether `found`, what tab_icons() saw, is LeanBrowse's icons, each loaded and decoded at its size, with
+    nothing wrong; with what was seen, for a message, if not."""
+    icons, wrong = found
+    is_right = icons == ICONS and not wrong
+    return is_right, '' if is_right else ': %s %s' % (icons, wrong[:3])
+
+
 # ---------------------------------------------------------------- LeanBrowse's own tools
 
 def run_tool(name, *arguments):
@@ -230,7 +295,8 @@ def copy_scripts(out, key):
 
 @contextlib.contextmanager
 def serving(project, *options, home=ROOT):
-    """Run tools/serve.py on `project` for a while: (address, port, token). `home`: which copy of LeanBrowse."""
+    """Run tools/serve.py on `project` for a while: (address, port, token). `options`: more arguments, also more
+    projects. `home`: which copy of LeanBrowse."""
     script = os.path.join(home, 'tools', 'serve.py')
     command = [sys.executable, script, project, '--port', '0', '--no-browser', *options]
     process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
