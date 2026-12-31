@@ -46,19 +46,23 @@
    * Find what every declaration mentions, and put it on the declaration: `mentions` with `mentionSpans`,
    * `recursive`, `tagUses`, the library names matched by spelling (`libraryNames`), and the tags that
    * `attribute [blueprint …]` commands give (`tag`, `taggedBy`). `findInLibrary(name)` answers { m: module, k:
-   * kind, u: page } for a library name, or null; it is null itself when there is no list of library names. When
-   * the spellings are collected to filter an online index (extCollect, js/parser.js), it notes each name and
-   * answers null.
+   * kind, u: page } for a library name, or null; it is null itself when there is no list of library names, or the
+   * project has a build, which knows better. When the spellings are collected to filter an online index
+   * (extCollect, js/parser.js), it notes each name and answers null.
    * Returns, besides the tables that names are looked up in:
    *   declarations  all that have a name, and a stand-in for each library declaration that the project tags
-   *   imports       Map(module → the project modules it can see)
+   *   imports       which project modules each module imports, directly or through others: see importClosure
+   *   visible       those of them whose declarations it can see: see visibleImports
+   *   scanned       the Set of declarations whose mentions were looked up: the tagged ones, and what they lead to
    */
   function findMentions(files, findInLibrary) {
     const names = {
-      declarations: [], byFullName: new Map(), byLastPart: new Map(),
-      imports: importClosure(files),
-      findInLibrary,
+      declarations: [], byFullName: new Map(), byLastPart: new Map(), furtherPrivate: new Map(),
+      imports: importClosure(files, file => file.imports),
+      importsAll: importClosure(files, file => file.importsAll),       // Lean follows one `import all` to the next
+      findInLibrary, words: new Map(),
     };
+    names.visible = visibleImports(files, names.imports);
     const declarations = files.flatMap(file => file.declarations);
     for (const declaration of declarations) if (declaration.fullName) addDeclaration(names, declaration);
     placeAttributeTags(names, files);
@@ -66,7 +70,12 @@
     for (const declaration of [...declarations, ...standIns]) {
       if (declaration.tag) readTagUses(names, declaration);
     }
-    for (const declaration of declarations) scanDeclaration(names, declaration);
+    // Only what a result leads to can matter for a result: the rest, nearly all of a large library, is not looked up.
+    names.scanned = new Set([...declarations, ...standIns].filter(declaration => declaration.tag));
+    for (const declaration of names.scanned) {     // it grows while it is walked
+      if (!declaration.external) scanDeclaration(names, declaration);
+      for (const target of declaration.mentions.keys()) names.scanned.add(target);
+    }
     return names;
   }
 
@@ -76,9 +85,22 @@
     const { fullName } = declaration;
     names.declarations.push(declaration);
     const sameName = names.byFullName.get(fullName) || [];
-    if (sameName.length >= MOST) return;
+    if (sameName.length >= MOST) {
+      const place = declaration.module + '\n' + fullName;
+      if (declaration.isPrivate && (names.furtherPrivate.get(place) || []).length < MOST) addToList(names.furtherPrivate, place, declaration);
+      return;
+    }
     addToList(names.byFullName, fullName, declaration);
     addToList(names.byLastPart, fullName.slice(fullName.lastIndexOf('.') + 1), declaration);
+  }
+
+  const NONE = [];                                 // one for all: most names that are looked up mean nothing
+
+  /** The declarations with this full name, no more than MOST, but also the private ones of `module`: other files with
+   *  such a name do not push them out. */
+  function withName(names, fullName, module) {
+    const found = names.byFullName.get(fullName) || NONE;
+    return found.length < MOST ? found : found.concat(names.furtherPrivate.get(module + '\n' + fullName) || []);
   }
 
   function addToList(map, key, item) {
@@ -86,34 +108,105 @@
     else map.set(key, [item]);
   }
 
-  /** For each module of the project, the project modules it imports, directly or through others. */
-  function importClosure(files) {
+  /**
+   * For each module of the project, the project modules it imports, directly or through others: `importsOf(file)` gives
+   * those it imports directly. Returns { sees(from, to), of(from) }: whether the module `from` imports `to`, and the set
+   * of all it imports. `start(file, add)` may add a module to begin with, and its set in another closure.
+   *
+   * Sets of names would take 40 times the memory. A small set is a sorted list of the modules' places (Int32Array); a
+   * larger one has a bit for each module (Uint32Array). So none takes more than a bit for each module, and a project of
+   * very many files that import little takes little.
+   */
+  function importClosure(files, importsOf, start = () => {}) {
     const placeOf = new Map(files.map((file, place) => [file.module, place]));
-    const imports = files.map(file => file.imports.filter(module => placeOf.has(module)));
-    const places = imports.map(modules => modules.map(module => placeOf.get(module)));
+    const places = files.map(file => importsOf(file).filter(module => placeOf.has(module))
+      .map(module => placeOf.get(module)));
     const { comp, count } = window.LeanBrowseGraph.scc(places);
-    const reached = Array.from({ length: count }, () => new Set());      // files in a circle share one
-    const order = files.map((file, place) => place).sort((a, b) => comp[a] - comp[b]);     // imported files first
-    for (const place of order) {
-      const set = reached[comp[place]];
-      for (const module of imports[place]) {
-        set.add(module);
-        for (const further of reached[comp[placeOf.get(module)]]) set.add(further);
+    const members = Array.from({ length: count }, () => []);       // files in a circle share one set
+    files.forEach((file, place) => members[comp[place]].push(place));
+    const words = Math.ceil(files.length / 32), foundIn = new Int32Array(files.length).fill(-1);
+    const reached = [];
+    for (let block = 0; block < count; block++) {  // imported files first
+      const found = [];
+      let bits = null;
+      const add = place => {
+        if (foundIn[place] !== block) found.push(place);
+        foundIn[place] = block;
+      };
+      const addAll = set => {
+        if (set instanceof Int32Array) return set.forEach(add);
+        if (!bits) bits = new Uint32Array(words);
+        for (let i = 0; i < words; i++) bits[i] |= set[i];
+      };
+      for (const member of members[block]) {
+        start(files[member], (module, closure) => {
+          if (!placeOf.has(module)) return;
+          add(placeOf.get(module));
+          addAll(closure.of(module));
+        });
+        for (const place of places[member]) {
+          add(place);
+          if (comp[place] !== block) addAll(reached[comp[place]]);
+        }
       }
+      if (!bits && found.length > words) bits = new Uint32Array(words);
+      if (bits) for (const place of found) bits[place >> 5] |= 1 << (place & 31);
+      reached.push(bits || Int32Array.from(found).sort());
     }
-    return new Map(files.map((file, place) => [file.module, reached[comp[place]]]));
+    const of = module => reached[comp[placeOf.get(module)]];
+    return { of, sees: (from, to) => has(of(from), placeOf.get(to)) };
+  }
+
+  /** Whether a set of importClosure has a place. */
+  function has(set, place) {
+    if (set instanceof Uint32Array) return (set[place >> 5] >> (place & 31) & 1) === 1;
+    let low = 0, high = set.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (set[middle] < place) low = middle + 1; else high = middle;
+    }
+    return set[low] === place;
+  }
+
+  /** The modules of `starts`, and those that import one of them, directly or through others: a Set. Of files with one
+   *  module name, the last one counts. */
+  function withImporters(files, starts) {
+    const importers = new Map(), found = new Set(starts);
+    const importsOf = new Map(files.map(({ module, imports }) => [module, imports]));
+    for (const [module, imports] of importsOf) for (const imported of imports) addToList(importers, imported, module);
+    for (const module of found) for (const importer of importers.get(module) || []) found.add(importer);     // it grows
+    return found;
+  }
+
+  /**
+   * { sees(from, to) }: whether Lean lets the module `from` see the declarations of `to`, as it imports files
+   * (importModulesCore in Lean/Environment.lean). A file that starts with `module` sees each file that it imports,
+   * and what that one passes on by `public import`; with `import all`, also what that one itself sees. Any other
+   * file sees all that it imports, directly or through others.
+   */
+  function visibleImports(files, imports) {
+    const modules = new Set(files.filter(file => file.isModule).map(file => file.module));
+    if (!modules.size) return imports;
+    const passedOn = importClosure(files, file => file.importsPublic);
+    const seen = importClosure(files, file => file.importsAll,
+      (file, add) => { for (const module of file.imports) add(module, passedOn); });
+    return { sees: (from, to) => (modules.has(from) ? seen : imports).sees(from, to) };
   }
 
   /**
    * Whether Lean already knows the declaration `to` at `from` (a declaration or an attribute command): it is a
    * library's, seen from the project, or earlier in the same file, or in the same mutual block, or in an
-   * imported file and not private. So declarations use each other in a circle only inside a mutual block, or
-   * between files that import each other, which Lean rejects.
+   * imported file that is visible there and not private, or private in one imported with `import all`. So
+   * declarations use each other in a circle only inside a mutual block, or between files that import each other, which
+   * Lean rejects. `imports`: names.imports for a citation, as a text may name a result that its file imports only
+   * through others.
    */
-  function canSee(names, from, to) {
+  function canSee(names, from, to, imports = names.visible) {
     if (to === from) return false;
     if (to.external && !from.external) return true;                      // the library comes before the project
-    if (to.module !== from.module) return !to.isPrivate && names.imports.get(from.module).has(to.module);
+    if (to.module !== from.module) {
+      return (to.isPrivate ? names.importsAll : imports).sees(from.module, to.module);
+    }
     return to.offset < from.offset || (to.mutual > 0 && to.mutual === from.mutual);
   }
 
@@ -153,12 +246,22 @@
     return { openedFirst: [...own, ...opened, ''], rootFirst: [...own, '', ...opened] };
   }
 
+  /** Whether `name`, after `prefix`, can mean at `place` a declaration with these modifiers: a protected one needs a
+   *  part of its namespace in the name itself, unless `open N (a)` names it. */
+  const canMean = (place, name, prefix, modifiers) => !prefix || name.includes('.') || !modifiers.includes('protected') ||
+    place.openNames.some(opened => ('.' + prefix + name).endsWith('.' + opened) &&     // from one of the namespaces around
+      (place.namespace + '.').startsWith((prefix + name).slice(0, -opened.length)));
+
+  const AT_ROOT = { openedFirst: [''], rootFirst: [''] };
+
   /** The declaration that `name` means at `place`, or null: one of the project's, or the stand-in of a library
    *  declaration that the project tags (lastVisible). `prefixes` are searchPrefixes(place). */
   function findDeclaration(names, place, prefixes, name) {
+    if (name.startsWith('_root_.')) [prefixes, name] = [AT_ROOT, name.slice('_root_.'.length)];
+    if (!names.byLastPart.has(name.slice(name.lastIndexOf('.') + 1))) return null;        // most words in a proof
     for (const prefix of name.includes('.') ? prefixes.rootFirst : prefixes.openedFirst) {
-      const declarations = names.byFullName.get(prefix + name);
-      const found = declarations && lastVisible(names, place, declarations);
+      const declarations = withName(names, prefix + name, place.module);
+      const found = declarations.length && lastVisible(names, place, declarations.filter(({ modifiers }) => canMean(place, name, prefix, modifiers)));
       if (found) return found;
     }
     return null;
@@ -197,11 +300,12 @@
    * Which library declaration a tagged name is, and how that was found: from what the build recorded in the
    * command, from the list of library names, or only from the name as written.
    */
-  function libraryDeclaration(names, command, name) {
-    const isMeant = recorded => recorded.name === name || recorded.name.endsWith('.' + name);
+  function libraryDeclaration(names, command, written) {
+    const name = written.replace(/^_root_\./, ''), isWhole = name !== written;
+    const isMeant = recorded => recorded.name === name || (!isWhole && recorded.name.endsWith('.' + name));
     const recorded = command.libraryNames.find(isMeant);
     if (recorded) return { n: recorded.name, m: recorded.module, k: null, u: null, how: 'build' };
-    for (const prefix of names.findInLibrary ? searchPrefixes(command).rootFirst : []) {
+    for (const prefix of names.findInLibrary ? (isWhole ? AT_ROOT : searchPrefixes(command)).rootFirst : []) {
       const found = names.findInLibrary(prefix + name);
       if (found) return { n: prefix + name, m: found.m, k: found.k, u: found.u, how: 'index' };
     }
@@ -246,6 +350,7 @@
     const scan = {                                 // handed to most functions below
       names, declaration,
       prefixes: searchPrefixes(declaration),
+      found: new Map(),                            // name → the declaration it means here, or null
       // variable → its type
       locals: binderTypes(signature, Object.create(declaration.variables)),
       // where the build recorded a name: there its answer counts, and no guess is needed
@@ -279,16 +384,32 @@
     if (declaration.tag) mentionSpans.push(offset, length, target);
   }
 
-  const find = (scan, name) => findDeclaration(scan.names, scan.declaration, scan.prefixes, name);
+  function find({ names, declaration, prefixes, found }, name) {
+    if (!found.has(name)) found.set(name, findDeclaration(names, declaration, prefixes, name));
+    return found.get(name);
+  }
+
+  /** A name as the text has it, once for each spelling: a word stands in thousands of places. `isKnown`: whether it
+   *  can mean anything. A name of one part can only if a declaration of the project ends in it, or a library's may. */
+  function wordOf(names, text) {
+    let word = names.words.get(text);
+    if (!word) {
+      const parts = withoutGuillemets(text).split('.').slice(0, MOST);
+      word = {
+        parts, written: text.split('.').slice(0, MOST),    // with the guillemets, to count positions
+        isKnown: parts.length > 1 || !!names.findInLibrary || names.byLastPart.has(parts[0]),
+      };
+      names.words.set(text, word);
+    }
+    return word;
+  }
 
   /** Look up every name in `text`, which starts at `textOffset` in the declaration's code. */
   function scanText(scan, text, textOffset, flag) {
     for (const match of namesIn(text)) {
-      const name = {
-        parts: withoutGuillemets(match[0]).split('.').slice(0, MOST),
-        written: match[0].split('.').slice(0, MOST),  // with the guillemets, to count positions
-        offset: textOffset + match.index,
-      };
+      const { parts, written, isKnown } = wordOf(scan.names, match[0]);
+      if (!isKnown) continue;
+      const name = { parts, written, offset: textOffset + match.index };
       if (text[match.index - 1] === '.') {         // (expression).foo
         followFields(scan, null, name.written.slice(0, 1), flag, name.offset);
       } else if (name.parts[0] in scan.locals) {
@@ -383,11 +504,13 @@
   }
 
   /** Whether the declaration's body uses the declaration. */
-  function namesItself({ declaration: { fullName, body }, prefixes }) {
+  function namesItself({ declaration, prefixes }) {
+    const { fullName, body, modifiers } = declaration;
+    if (!fullName || !body.includes(fullName.slice(fullName.lastIndexOf('.') + 1))) return false;
     for (const match of namesIn(body)) {
       if (body[match.index - 1] === '.') continue;
       const name = withoutGuillemets(match[0]);
-      if (prefixes.rootFirst.some(prefix => prefix + name === fullName)) return true;
+      if (prefixes.rootFirst.some(prefix => prefix + name === fullName && canMean(declaration, name, prefix, modifiers))) return true;
     }
     return false;
   }
@@ -400,8 +523,8 @@
     const isPrivate = /^_private\.(.+?)\.0\.(.+)$/.exec(recordedName);
     const parts = (isPrivate ? isPrivate[2] : recordedName).split('.');
     for (let length = parts.length; length >= 1 && length >= parts.length - 2; length--) {
-      const candidates = (names.byFullName.get(parts.slice(0, length).join('.')) || [])
-        .filter(candidate => !candidate.external && (!isPrivate || candidate.module === isPrivate[1]));
+      const candidates = withName(names, parts.slice(0, length).join('.'), declaration.module)
+        .filter(candidate => !candidate.external && (!isPrivate || candidate.module === withoutGuillemets(isPrivate[1])));
       const isHere = candidate => candidate.module === declaration.module;
       const found = candidates.length === 1 ? candidates[0] : candidates.find(isHere);
       if (found) return found;
@@ -441,5 +564,5 @@
     return true;
   }
 
-  Object.assign(Parser, { FLAGS, addFlags, canSee, addToList, findMentions });
+  Object.assign(Parser, { FLAGS, addFlags, canSee, addToList, findMentions, withImporters });
 })();

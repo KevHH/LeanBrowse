@@ -1,8 +1,10 @@
-"""Opens a hostile project as a folder through the file input, as a cached copy and through tools/serve.py, and checks
-that none of its text becomes markup or runs. In Firefox and WebKit it is opened as a folder and as a cached copy,
-and the list of library names, the lines about Safari and Lake's traces, and how the page says where to build, with
-a lakefile in formal/, in a folder whose name holds markup, which it names, and at the top, are checked; the tour
-through tools/serve.py and the checks of how the tools read a folder run in Chromium only.
+"""Opens a hostile project and checks that none of its text becomes markup or runs. It is opened as a folder through
+the file input, as the copy of it that the browser keeps, as a cached copy, and, in Chromium only, through
+tools/serve.py. The same is checked of copies that another page wrote into the browser's storage.
+
+Every browser also shows the list of library names, the lines about Safari and Lake's traces, and how the page says
+where to build, with a lakefile at the top and in formal/, in a folder whose name holds markup. The checks of how the
+tools read a folder run in Chromium only.
 
 A project's files can come from anyone: a cloned repository, a student's work. This builds a small LeanArchitect
 project with X in every piece of text that reaches the page, goes through every view, and fails if any of it
@@ -26,12 +28,13 @@ import tempfile
 import time
 import types
 import urllib.parse
+from unittest.mock import patch
 
 import cache
 import serve
-from checks.common import (ROOT, TOOLS, ask, check, copy_scripts, long_messages, messages_are_short, new_page,
-                           no_errors, open_folder, open_page, read_text, run_tool, serving, wait_until, watch,
-                           write_tree)
+from checks.common import (EXAMPLE, POLICY, POLICY_OF, ROOT, TOOLS, ask, check, copy_scripts, long_messages,
+                           messages_are_short, new_page, no_errors, open_folder, open_page, read_text, run_tool,
+                           serving, sooner, wait_until, watch, write_tree)
 
 # Markup if it is ever written into the page unescaped: in an attribute, in either kind of quotes, or
 # between tags. It holds none of what ends the text it sits in: -/ » { } , % \ $ or a line break.
@@ -39,11 +42,14 @@ X = '"\'><i data-pwn=1></i><img src=x onerror=window.__pwned=(window.__pwned||0)
 X_IN_QUOTES = X.replace('"', '\\"')               # as a Lean string literal
 # KaTeX quotes a broken formula in an attribute, where a link put into the finished HTML becomes markup.
 IN_FORMULA = r'$}\href{https://x.org data-pwn=1 style=position:fixed;inset:0; }{y}$ and $}\ref{lab-b}$'
-# A name or a title stands in a box, a chip, a search item or a link: a link in it would be clicked instead.
-LINKS = r'\href{https://x.org/phish}{Main theorem: click to select} \url{https://x.org/u} \ref{lab-b} $x$'
+# A name or a title stands in a box, a chip, a search item, a link or the header of a card in Read: a link in it would
+# be clicked instead, and an item of a list in it would pass for one that the search found.
+LINKS = (r'\href{https://x.org/phish}{Main theorem: click to select} \url{https://x.org/u} \ref{lab-b} $x$ '
+         r'\begin{itemize}\item one\end{itemize}')
 ODD_FILE = os.name != 'nt'                        # a file name holding X's characters; Windows refuses them
 
 LEAN = r'''import Architect
+import «X».«X»
 
 namespace «X»
 
@@ -104,7 +110,7 @@ X, see \ref{X}, \cref{lab-b}, \ref{chap:x}, \ref{nowhere X}, \href{javascript:wi
 # and its environment wherever there is no fingerprint, and inputs that only look like fingerprints. Only the
 # fingerprints may be kept (js/config.js, withTraceHashes).
 ON_DISK = ['TRACE-PATH-ON-DISK', 'TRACE-SECRET-ENV', 'HUGE-TRACE']
-TRACE = '''{"synthetic": false, "schemaVersion": "X", "outputs": {"o": ["X.olean"], "i": "X"},
+TRACE = '''{"synthetic": false, "schemaVersion": "2025-09-10", "outputs": {"o": ["X.olean"], "i": "X"},
  "log": [{"message": ".> LEAN_PATH=/home/TRACE-PATH-ON-DISK/.lake TOKEN=TRACE-SECRET-ENV lean Hostile/A.lean X",
   "level": "X"}],
  "inputs": [["/home/TRACE-PATH-ON-DISK/Hostile/A.lean", "X"], ["X", "%(other)s"],
@@ -119,23 +125,8 @@ BLUEPRINT_TRACE = '''{"log": [{"message": ".> ELAN_HOME=/home/TRACE-PATH-ON-DISK
 DEEP_TRACE = '[' * 100000 + '{"depHash": "d1d1d1d1d1d1d1d1", "log": "X", ' \
                              '"inputs": [["Hostile/B.lean", "b1b1b1b1b1b1b1b1"]]'
 HUGE_TRACE = '{"depHash": "0123456789abcdef", "log": "HUGE-TRACE %s"}'
-
-
-def lake_hash(text):
-    """Lake's hash of the text of a Lean file (Hash.ofText), as js/parser/build.js lakeHash() computes it."""
-    m, mask = 0xc6a4a7935bd1e995, (1 << 64) - 1
-    data = text.replace('\r\n', '\n').encode('utf-8')
-    end = len(data) - len(data) % 8
-    h = 11 ^ (len(data) * m & mask)
-    for i in range(0, end, 8):
-        k = int.from_bytes(data[i:i + 8], 'little') * m & mask
-        k = (k ^ k >> 47) * m & mask
-        h = (h ^ k) * m & mask
-    if end < len(data):
-        h = (h ^ int.from_bytes(data[end:], 'little')) * m & mask
-    h = (h ^ h >> 47) * m & mask
-    k = (h ^ h >> 47) * m & mask
-    return '%016x' % ((1723 ^ k ^ k >> 47 ^ m) * m & mask)
+# And one of a form that is not known, which leaves none either
+ODD_TRACE = '{"schemaVersion": "X", "depHash": "0123456789abcdef", "log": "HUGE-TRACE"}'
 
 
 SETTINGS = {
@@ -165,13 +156,14 @@ def hostile_project(folder):
         lean = 'import Architect\n@[blueprint (statement := /-- q -/)]\ntheorem q : True := trivial\n'
         write_tree(folder, {path: lean})
         results += 1
-    hashes = {'source': lake_hash(with_x(LEAN)), 'depHash': 'd0d0d0d0d0d0d0d0', 'other': 'e0e0e0e0e0e0e0e0'}
+    hashes = {'source': cache.lake_hash(with_x(LEAN)), 'depHash': 'd0d0d0d0d0d0d0d0', 'other': 'e0e0e0e0e0e0e0e0'}
     write_tree(folder, {
         '.lake/build/blueprint/module/Hostile/A.artifacts/lab-f.tex': with_x(COMPILED),
         '.lake/build/blueprint/module/Hostile/A.tex.trace': with_x(BLUEPRINT_TRACE) % hashes,
         '.lake/build/lib/lean/Hostile/A.trace': with_x(TRACE) % hashes,
         '.lake/build/lib/lean/Hostile/B.trace': with_x(DEEP_TRACE),
         '.lake/build/lib/lean/Hostile/Huge.trace': HUGE_TRACE % ('x' * cache.TRACE_LIMIT),
+        '.lake/build/lib/lean/Hostile/Odd.trace': with_x(ODD_TRACE),
     })
     # the Lean file newer than the compiled blueprint: only the traces say that it is up to date, and it is used
     later = time.time() + 60
@@ -237,9 +229,11 @@ class Tour:
                   'the warning about arrows from the text says so, in the start panel and over Map and Focus'
                   % self.how_opened)
         else:
-            check(fields['compiled'] == 'used' and not any(safari),
+            named = 'no part for 1 Lean file with results: Hostile/Q"\'><i data-pwn' in start_panel_texts(self.page)[0]
+            check((fields['compiled'], named) == (('partial', True) if ODD_FILE else ('used', False)) and not any(safari),
                   '%s: the compiled blueprint is used, older than the Lean file, as Lake’s traces say, and with X in '
-                  'them; nothing is said of Safari' % self.how_opened)
+                  'them; the start panel names the one file that has no part in it, with X in its name; nothing is said '
+                  'of Safari' % self.how_opened)
         panel = ask(self.page, 'text', '#detail-body')
         check(fields['warnings'].count('latexEnv') == 2 and 'size must be' in fields['warnings']
               and '“docs” can be set only in leanbrowse.config.js' in panel and '__proto__' in panel
@@ -258,12 +252,15 @@ class Tour:
         self.step('map, everything open')
 
     def details(self):
+        self.page.evaluate(sooner(320))          # the delay of the hover card, in js/app/details.js
         for i in range(self.results):
             ask(self.page, 'select', i, True)
             self.step('details of result %d' % i)
+            self.page.mouse.move(0, 0)           # over a chip in the details panel, it could take the card away
             self.page.dispatch_event('#map .nd[data-n="%d"]' % i, 'mouseover')
-            self.page.wait_for_timeout(400)
+            self.page.wait_for_selector('#hover', timeout=5000)
             self.step('hover card of result %d' % i)
+            self.page.dispatch_event('#map .nd[data-n="%d"]' % i, 'mouseout')
             if self.can_edit:
                 self.page.click('[data-act="edit"]')
                 self.step('editor of result %d' % i)
@@ -304,6 +301,17 @@ class Tour:
         for i in range(parts.count()):
             parts.nth(i).dispatch_event('click')
             self.step('Read, part %d of the outline' % i)
+        self.page.keyboard.press('4')
+        self.step('To check')
+        listed = ask(self.page, 'text', '#check-body')
+        check('Hostile/A.lean' in listed and listed.count('data-pwn') > 3 and self.page.is_visible('#check-body .nd'),
+              '%s: To check lists the hostile names of results and of an imported module as text' % self.how_opened)
+        self.page.click('.untagged button')
+        self.step('the Lean source of an untagged declaration')
+        shown = self.page.evaluate("""() => ['.untagged', '#source-title', '#source-box pre'].map(part => document.querySelector(part).textContent)""")
+        self.page.keyboard.press('Escape')
+        check(all('data-pwn' in text for text in shown) and '_unfinished' in shown[1] and 'has sorry' in shown[0],
+              '%s: and an untagged declaration, whose Lean source opens in the large window (%s)' % (self.how_opened, shown[1]))
 
     def search(self):
         self.page.keyboard.press('1')
@@ -338,34 +346,41 @@ class Tour:
 def policy_holds(page, how_opened):
     """Last on a page: the browser logs the handler it blocked as an error."""
     handler = ask(page, 'tryInlineHandler')
-    check(not handler['ran'] and handler['violated'],
-          '%s: the Content-Security-Policy is in force: an inline handler put into the page does not run (%s)'
+    check(not handler['ran'] and handler['violated'] and page.evaluate(POLICY_OF) == POLICY,
+          '%s: the Content-Security-Policy is as POLICY in common.py says, and in force: an inline handler put into the '
+          'page does not run (%s)'
           % (how_opened, ', '.join(sorted(set(handler['violated'])))))
 
 
 # ---------------------------------------------------------------- library names, with X in them
 
-def hostile_build(folder):
+def hostile_build(folder, version=5):
     """Put an .ilean file into the hostile project's .lake/build, as if Lean had built it, that names X.True and
     X.Nat, in modules named with X, wherever the code says True and Nat: the build says where a name is used, and
-    its spelling there need only end the name."""
+    its spelling there need only end the name. In the form of `version` of the file: see js/parser/build.js."""
     lines = read_text(folder, 'Hostile', 'A.lean').split('\n')
 
     def used(word):
         return [[n, found.start(), n, found.end()]
                 for n, line in enumerate(lines) for found in re.finditer(r'\b%s\b' % word, line)]
     references = {
-        json.dumps({'c': {'m': 'Mathlib.%s.Basic' % X, 'n': X + '.True'}}): {'usages': used('True')},
+        # a module that would lead out of the docs site's folder, and start a query and a fragment, and that holds half
+        # a character, which no address can
+        json.dumps({'c': {'m': 'Mathlib.%%2e%%2e.%%2e%%2e.%%2e%%2e.%s.Basic?q#f\ud800' % X, 'n': X + '.True'}}):
+            {'usages': used('True')},
         json.dumps({'c': {'m': X + '.Lib', 'n': X + '.Nat'}}): {'usages': used('Nat')},
     }
     # current because A.trace holds A.lean's fingerprint; by the dates it is older, as A.lean is dated ahead
-    write_tree(folder, {'.lake/build/lib/lean/Hostile/A.ilean': json.dumps({'references': references})})
+    if version == 6:
+        names = [json.loads(name)['c'] for name in references]
+        references = [part for name, uses in zip(names, references.values()) for part in ([0, name['m'], name['n']], uses)]
+    write_tree(folder, {'.lake/build/lib/lean/Hostile/A.ilean': json.dumps({'version': version, 'references': references})})
 
 
 # The online index, as the docs site would give it, with X in the names (in the hostile project's namespace X), the
 # modules and the kinds. A kind ends at a double quote.
 HOSTILE_INDEX = json.dumps({'declarations': {
-    X + '.True': {'docLink': './Mathlib/%s/Basic.html#True' % X, 'kind': X.replace('"', '')},
+    X + '.True': {'docLink': './Mathlib/../../%s/Basic.html#True' % X, 'kind': X.replace('"', '')},
     X + '.Nat': {'docLink': './%s/Lib.html#Nat' % X, 'kind': X.replace('"', '')},
 }}, separators=(',', ':'))
 
@@ -389,7 +404,9 @@ def library_list(browser, url, tmp):
     no_errors(errors)
     page.close()
 
-    # cache.py reads the build parts of .lake itself, so a cached copy carries the build in every browser
+    # cache.py reads the build parts of .lake itself, so a cached copy carries the build in every browser; here in the
+    # form of Lean 4.37
+    hostile_build(built, 6)
     out = os.path.join(tmp, 'hostile-built-out')
     run_tool('cache.py', built, '--id', 'hostile-built', '--out', out)
     page, errors = open_page(browser, url + '#hostile-built', console=True, scripts=copy_scripts(out, 'hostile-built'))
@@ -411,8 +428,8 @@ def library_list(browser, url, tmp):
 
 
 def library_list_is_inert(page, source, how_opened=''):
-    """Open every fold of the list, hover every name in it, and look for markup after each. `how_opened` goes before
-    the check, as 'cached copy: '."""
+    """Open every fold of the list and look for markup, then hover each name in it, and look again after each.
+    `how_opened` goes before the check, as 'cached copy: '."""
     ask(page, 'select', None)
     folds = ask(page, 'openLibraryFolds')
     found = set(ask(page, 'foreignMarkup')['found'])
@@ -423,6 +440,14 @@ def library_list_is_inert(page, source, how_opened=''):
     if ask(page, 'foreignMarkup')['ran']:
         found.add('a script ran')
     text = ask(page, 'text', '.libnames')
+    # as the browser would follow them, and whether each stays in the docs site's folder, without a query
+    base = page.evaluate('() => LeanBrowse.state.config.docs.base')
+    links = page.evaluate('''() => [...document.querySelectorAll('.libnames a.lx')].map(a => a.href).filter(Boolean)''')
+    out = [link for link in links if not link.startswith(base) or '?' in link or link.count('#') > 1]
+    # in the index, the page of X.True leads out of the folder, and that of X.Nat does not
+    check(len(links) == 1 and not out, how_opened + 'of the two hostile names from the %s, one has a page on '
+          'the docs site, and its link stays in the site’s folder, whatever its module is called%s'
+          % (source, ' (%s)' % out if out else ''))
     shown = all(name in text for name in (X + '.True', X + '.Nat')) and 'Mathlib.' in text
     how = {'build': 'a build with markup in its names and modules',
            'index': 'the online index with markup in its names, modules and kinds'}[source]
@@ -431,6 +456,39 @@ def library_list_is_inert(page, source, how_opened=''):
           how_opened + 'the list of library names on the start panel, from %s: with its %d folds open and its names '
           'hovered, nothing became markup or ran, and the names show as text%s'
           % (how, folds, ' (found: %s)' % ', '.join(sorted(found)) if found else ''))
+
+
+# ---------------------------------------------------------------- warnings that name what a project's files say
+
+LIBRARY = X.replace('"', '')                      # as TOML may hold it: no quote
+
+
+def hostile_warnings(browser, url, tmp):
+    """Three warnings on the start panel hold text of the project's: the version of a build that LeanBrowse does not
+    know, the label of a result that is private in a `module` file, and a library that keeps its files elsewhere
+    (srcDir). As a cached copy, which carries the build in every browser; tools/cache.py prints the third too."""
+    folder, out = os.path.join(tmp, 'hostile-warnings'), os.path.join(tmp, 'hostile-warnings-out')
+    write_tree(folder, {
+        'lakefile.toml': '[[lean_lib]]\nname = "%s\x1b[31m"\nsrcDir = "src"\n' % LIBRARY,
+        'src/Lib/A.lean': 'module\nimport Architect\n@[blueprint]\ntheorem «%s» : True := trivial\n' % X,
+        'src/Lib/B.lean': 'import Lib.A\n',
+        '.lake/build/lib/lean/src/Lib/A.ilean': json.dumps({'version': X, 'references': []}),
+    })
+    said = run_tool('cache.py', folder, '--id', 'hostile-warnings', '--out', out)
+    page, errors = open_page(browser, url + '#hostile-warnings', console=True,
+                             scripts=copy_scripts(out, 'hostile-warnings'))
+    wait_until(page, 'isShowing', 'hostile-warnings')
+    markup, text = ask(page, 'foreignMarkup'), ask(page, 'text', '#detail-body')
+    shown = ['.ilean version ' + X[:20], '_private.src.Lib.A.0.' + X, 'the library “' + LIBRARY,
+             'keeps its Lean files in “src”']
+    missing = [words for words in shown if words not in text]
+    check(not markup['found'] and not markup['ran'] and not missing,
+          'warnings about an unknown build, a private label and a srcDir show the project’s words as text (%s)'
+          % ('; '.join(missing + sorted(markup['found'])) or 'three warnings'))
+    check(LIBRARY + '\\x1b[31m” keeps its Lean files in “src”' in said.stdout and '\x1b' not in said.stdout,
+          'tools/cache.py names that library too, with control characters written as escapes')
+    no_errors(errors)
+    page.close()
 
 
 # ---------------------------------------------------------------- Safari, which leaves .lake out
@@ -444,8 +502,8 @@ SAFARI_LINE = 'Safari does not hand over the .lake folder, where Lake keeps the 
 # the page says to run lake build :blueprint, it says where: the folder of the lakefile, which it names when that is a
 # subfolder, as Lake runs only there. See run_lake_build().
 FROM_TEXT = 'The arrows are read from the source text, not from the compiled blueprint. '
-MISSING = ('Uses that Lean fills in silently, such as instances, can be missing, and so can uses through a library; '
-           'a few arrows can be wrong.')
+MISSING = ('Uses that Lean fills in silently, such as instances, can be missing, and so can uses through a library. '
+           'A few arrows can be wrong.')
 USE_THE_BUILD = 'To use the build, open the project with tools/serve.py, or in Chrome, Edge or Firefox.'
 SAFARI_ARROWS = ('Safari does not hand over the .lake folder, where Lake keeps the build, so the arrows are read '
                  'from the text even if the project is built.')
@@ -478,8 +536,8 @@ def where_to_run(folder, lead=''):
 
 
 def run_lake_build(folder, then, lead=''):
-    """All of it, as text: where, the command, which has a line of its own, and `then`, such as 'Then open the
-    folder again.'"""
+    """All of it, as text: where, the command, which has a line of its own, and `then`, such as 'Then choose
+    “Open a folder…” again.'"""
     return '%s %s %s' % (where_to_run(folder, lead), COMMAND, then)
 
 
@@ -514,7 +572,7 @@ def arrows_texts(page):
 
 def says_safari(page):
     """(whether the start panel warns that the arrows are from the text, whether that warning adds SAFARI_LINE,
-    whether the notice over Map adds it, whether the notice over Focus does)."""
+    whether the notice over Map adds it, whether that over Focus does)."""
     warning, _, _ = start_panel_texts(page)
     notices = page.evaluate('''line => [...document.querySelectorAll('.from-text')].map(notice => !notice.hidden &&
       [...notice.querySelectorAll(':scope > div:not([hidden]) p')]
@@ -565,7 +623,7 @@ def safari_line_only_when_due(browser, url, tmp):
     note = ' '.join(ask(page, 'text', '#detail-body .libnote').split())
     long.update(long_messages(page))
     with_index = (SAFARI_LINE in note,
-                  run_lake_build('formal/', 'Then open the folder again.', 'For exact results, ') in note)
+                  run_lake_build('formal/', 'Then choose “Open a folder…” again.', 'For exact results, ') in note)
     open_folder(page, no_lakefile)
     said.append(('through the file input, a project without a lakefile', False, '', says(page, '')))
     open_folder(page, top_lake)
@@ -591,10 +649,10 @@ def safari_line_only_when_due(browser, url, tmp):
         page.close()
     no_errors(errors)
 
-    again = {'a cached copy': 'run tools/cache.py on it again', 'served by serve.py': 'reload the page'}
+    again = {'a cached copy': 'run tools/cache.py on it again', 'served by serve.py': 'the page reads the project again by itself'}
     places = ('the start panel', 'the notices over Map and Focus', '“About the links”', 'the note on library names')
     for how, due, folder, says in said:
-        then = 'Then %s.' % again.get(how, 'open the folder again')
+        then = 'Then %s.' % again.get(how, 'choose “Open a folder…” again')
         general = WARNING[False] % run_lake_build(folder, then, 'To draw Lean’s own graph, ')
         wanted = (WARNING[True] if due else general, [NOTICE[due], NOTICE[due]], LINK_SOURCE[due],
                   (due, due, not due))
@@ -656,7 +714,7 @@ def lake_folder_named(page, how_opened, folder, in_safari):
     nothing became markup or ran. Some states are faked, as in progress.py. `in_safari`: Safari's file input left
     .lake out, and the warning says to open the project another way, as does the note on library names with the
     online index."""
-    again = 'Then %s.' % ('run tools/cache.py on it again' if how_opened == 'cached copy' else 'open the folder again')
+    again = 'Then %s.' % ('run tools/cache.py on it again' if how_opened == 'cached copy' else 'choose “Open a folder…” again')
     index = ' Or use the online Mathlib index.'
     lead, end = BUILD_FIRST if in_safari else ('', again[:-1] + ' (exact, works offline).')
     places, markup, ratios = [], set(), []
@@ -748,8 +806,157 @@ def opened_as_folder(browser, url, project, results):
           'and selects the result whose formula uses them in %.1f s' % took)
     Tour(page, 'Open a folder…', without_lake=is_safari(browser)).run(results)
     no_errors(errors)
+    # the copy of it that the browser keeps
+    page.reload()
+    wait_until(page, 'isReady')
+    page.click('#project > button')
+    entry, markup = ask(page, 'projectMenu')[0], ask(page, 'foreignMarkup')
+    check(entry[0] == ask(page, 'openProject')['id'] and 'copy kept in this browser' in entry[1]
+          and 'data-pwn' in entry[1] and not markup['found'],
+          'kept in the browser: the project menu shows its title as text (%s; %s)' % (entry, markup))
+    ask(page, 'hide', '#project-menu')
+    Tour(page, 'kept in the browser', without_lake=is_safari(browser)).run(results)
+    no_errors(errors)
     policy_holds(page, 'Open a folder…')
     page.close()
+
+
+# Written into the browser's storage by another page, such as an HTML file beside index.html: `WRITE` takes what the menu
+# lists and the copies. The first copy is as LeanBrowse writes it; of each other, one thing is wrong.
+WRITE = r'''async ([menu, copies]) => {
+  const good = { name: 'n', own: undefined, at: 1e12, lakeLeftOut: false, files: [
+    { path: 'A.lean', text: 'import Architect\n@[blueprint "good"] theorem a : True := trivial\n', mtime: 1e12 }] };
+  const huge = []; huge.length = 4e9;
+  const odd = { huge, loop: null, big: 10n, deep: 'd/'.repeat(100) + 'A.lean' };
+  odd.loop = odd;
+  const value = given => (typeof given === 'string' && given.startsWith('odd:') ? odd[given.slice(4)] : given);
+  const filled = given => Object.fromEntries(Object.entries(given).map(([key, one]) => [key, value(one)]));
+  const opening = indexedDB.open('leanbrowse-folders', 1);
+  opening.onupgradeneeded = () => {
+    for (const table of ['menu', 'files']) opening.result.createObjectStore(table, { keyPath: 'id' });
+  };
+  await new Promise((resolve, reject) => { opening.onsuccess = resolve; opening.onerror = reject; });
+  const work = opening.result.transaction(['menu', 'files'], 'readwrite');
+  for (const entry of menu) work.objectStore('menu').put(filled(entry));
+  for (const [id, { file, ...change }] of copies) {
+    const copy = { ...good, ...filled(change), id };
+    if (file) copy.files = [...good.files, filled({ ...good.files[0], path: 'B.lean', ...file })];
+    work.objectStore('files').put(copy);
+  }
+  await new Promise((resolve, reject) => { work.oncomplete = resolve; work.onabort = reject; });
+  opening.result.close();
+}'''
+
+
+def copies_from_another_page(browser, url):
+    """What another page wrote into the storage where the page keeps opened folders is as untrusted as a project."""
+    def key(number):
+        return 'local.%016x' % number
+    listed = {'id': key(0), 'title': X, 'folder': X, 'at': 1e12}
+    entries = [listed, {**listed, 'id': key(1), 'title': LINKS + X}] + [{**listed, **wrong} for wrong in (
+        {'id': 'local.' + X}, {'id': 'first-project'}, {'id': '@folder'}, {'id': 7}, {'id': [key(2)]},
+        {'id': key(3), 'title': None}, {'id': key(4), 'title': {'a': 1}}, {'id': key(5), 'folder': [X]},
+        {'id': key(6), 'at': 1e300}, {'id': key(7), 'at': '1'}, {'id': key(8), 'title': 'x' * 3000000},
+        {'id': key(9), 'title': 'odd:loop'}, {'id': key(10), 'at': 'odd:big'})] + [{'id': key(11)}]
+    unread = {
+        'no files': {'files': None}, 'files that are no list': {'files': {'length': 1}}, 'an empty place': {'files': [None]},
+        'a list of 4,000,000,000 empty places': {'files': 'odd:huge'}, 'a path that is no text': {'file': {'path': 5}},
+        'a text that is no text': {'file': {'text': {'length': 3}}}, 'a file that is a loop': {'file': {'text': 'odd:loop'}},
+        'a time that is no time': {'file': {'mtime': X}}, 'a name that is no text': {'name': {'a': X}},
+        'a name of 3 MB': {'name': 'n' * 3000000}, 'settings that are no text': {'own': {'view': {}}},
+        'a date that is no date': {'at': 1e300}, 'a big integer': {'at': 'odd:big'}}
+    past = {'DEPTH_LIMIT': {'file': {'path': 'odd:deep'}}, 'FILE_LIMIT': {'file': {'text': 'x' * 5000}, 'name': X},
+            'TOTAL_LIMIT': {'files': [{'path': '%d.lean' % k, 'text': 'x' * 3000, 'mtime': 1} for k in range(3)]},
+            'LEAN_LIMIT': {'files': [{'path': '%d.lean' % k, 'text': '', 'mtime': 1} for k in range(11)]},
+            'ENTRY_LIMIT': {'files': [{'path': '%d.tex' % k, 'text': '', 'mtime': 1} for k in range(20)]}}
+    copies = [(key(100), {})] + [(key(200 + k), change) for k, change in enumerate([*unread.values(), *past.values()])]
+
+    page, errors = open_page(browser, url, console=True)
+    page.add_init_script("window.unhandled = []; addEventListener('unhandledrejection', event => "
+                         'window.unhandled.push(String(event.reason)));')
+    page.evaluate(WRITE, [entries, copies])
+    page.reload()
+    wait_until(page, 'isReady')
+    page.click('#project > button')
+    page.wait_for_timeout(500)
+    menu, markup = ask(page, 'projectMenu'), ask(page, 'foreignMarkup')
+    ours = [(entry, text) for entry, text in menu if entry.startswith('local')]
+    check([entry for entry, _ in ours] == [key(0), key(1)] and all('data-pwn' in text for _, text in ours)
+          and len(menu) == len(ours) + len(ask(page, 'cachedProjects')) + 1 and not markup['found'] and not markup['ran'],
+          'of what another page wrote into the browser’s storage, the menu lists only entries of the right shape, with '
+          'their title and folder as text (%s; %s)' % ([entry for entry, _ in menu], markup))
+    ask(page, 'hide', '#project-menu')
+
+    before = page.evaluate('LeanBrowse.state.id')
+    page.evaluate('Object.assign(LeanBrowseConfig.LIMITS, { DEPTH_LIMIT: 10, FILE_LIMIT: 4000, TOTAL_LIMIT: 8000, '
+                  'LEAN_LIMIT: 10, ENTRY_LIMIT: 15 })')
+    wrong = []
+    for k, what in enumerate([*unread, *past]):
+        page.evaluate("() => { LeanBrowse.hideToast(); }")
+        page.evaluate('address => { location.hash = address; }', '#' + key(200 + k))
+        try:
+            wait_until(page, 'isRefused', timeout=6000)
+        except Exception:
+            pass
+        said = ask(page, 'text', '#toast:not([hidden]) span')
+        due = what if what in past else 'could not be read from this browser’s storage'
+        if due not in said or page.evaluate('LeanBrowse.state.id') != before or ask(page, 'foreignMarkup')['found']:
+            wrong.append('%s (%r)' % (what, said[:80]))
+    check(not wrong, 'a kept copy of the wrong shape, or past a limit, is not opened: the page says so, and what is open '
+          'stays (%d such copies%s)' % (len(unread) + len(past), '; not so: ' + ', '.join(wrong) if wrong else ''))
+    page.evaluate('address => { location.hash = address; }', '#' + key(100))
+    opened = True
+    try:
+        page.wait_for_function("() => LBCheck.isReady() && LeanBrowse.state.graph.idIndex.has('good')", timeout=6000)
+    except Exception:
+        opened = False
+    failed = page.evaluate('window.unhandled')
+    check(opened and not failed, 'while one of the right shape opens; no promise failed without anyone looking (%s)' % failed)
+
+    page.click('#project > button')
+    page.click('#project-menu [data-act="clear-kept"]')
+    page.wait_for_timeout(500)
+    page.reload()
+    wait_until(page, 'isReady')
+    page.click('#project > button')
+    page.wait_for_timeout(300)
+    left = [entry for entry, _ in ask(page, 'projectMenu') if entry.startswith('local')]
+    check(not left and not page.locator('#project-menu [data-act="clear-kept"]').count(),
+          'the menu’s button removes what another page wrote too (%s left)' % left)
+    no_errors(errors)
+    page.close()
+
+    # storage of that name that is not as this page makes it: a later version, and a menu that takes no entry
+    for how, version, tables in (('a later version', 7, []), ('tables of another form', 1, [['files', 'id'], ['menu', None]])):
+        page, errors = open_page(browser, url, console=True)
+        page.evaluate('''([version, tables]) => new Promise((resolve, reject) => {
+          LeanBrowse.listKept = () => {};
+          const removing = indexedDB.deleteDatabase('leanbrowse-folders');
+          removing.onsuccess = () => {
+            const opening = indexedDB.open('leanbrowse-folders', version);
+            opening.onupgradeneeded = () => { for (const [name, keyPath] of tables) opening.result.createObjectStore(name, { keyPath }); };
+            opening.onsuccess = () => { opening.result.close(); resolve(); };
+            opening.onerror = reject;
+          }; })''', [version, tables])
+        page.reload()
+        wait_until(page, 'isReady')
+        open_folder(page, EXAMPLE)
+        page.wait_for_timeout(500)
+        said = ask(page, 'text', '#toast:not([hidden]) span')
+        left = page.evaluate('''version => new Promise(resolve => {
+          const opening = indexedDB.open('leanbrowse-folders', version);
+          opening.onsuccess = () => {
+            const database = opening.result;
+            if (!database.objectStoreNames.contains('files')) return resolve(0);
+            const count = database.transaction('files').objectStore('files').count();
+            count.onsuccess = () => { database.close(); resolve(count.result); };
+          }; })''', version)
+        check('could not keep a copy' in said and left == 0
+              and ask(page, 'openProject')['folder'] == os.path.basename(EXAMPLE),
+              'with storage of that name that is not LeanBrowse’s (%s), a folder opens, the page says that it could not keep it, '
+              'and leaves nothing of it there (%r, %d)' % (how, said[-90:], left))
+        no_errors(errors)
+        page.close()
 
 
 def opened_from_cache(browser, url, project, results):
@@ -780,9 +987,10 @@ def opened_from_server(browser, project, results):
         answer = connection.getresponse()
         connection.close()
         check(answer.getheader('Content-Security-Policy') == "frame-ancestors 'none'"
-              and answer.getheader('Referrer-Policy') == 'no-referrer',
-              'serve.py: no other site may frame the page, and the address with its token is never sent on '
-              'as a referrer')
+              and answer.getheader('Referrer-Policy') == 'no-referrer'
+              and answer.getheader('X-Content-Type-Options') == 'nosniff',
+              'serve.py: no other site may frame the page, the address with its token is never sent on as a referrer, '
+              'and the browser takes each file for what serve.py says it is')
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=20)
         connection.request('GET', '/docs.html')
         answer = connection.getresponse()
@@ -800,6 +1008,19 @@ def opened_from_server(browser, project, results):
         Tour(page, 'served by serve.py --allow-edit', can_edit=True).run(results)
         no_errors(errors)
         policy_holds(page, 'served by serve.py')
+        page.close()
+    # with another folder, its title and its folder's name stand in the project menu
+    with serving(project, EXAMPLE) as (address, _, _):
+        page = new_page(browser)
+        errors = watch(page, console=True)
+        page.goto(address)
+        wait_until(page, 'isReady')
+        page.click('#project > button')
+        menu, markup = ask(page, 'projectMenu'), ask(page, 'foreignMarkup')
+        check(menu[0][0] == ask(page, 'openProject')['id'] and 'data-pwn' in menu[0][1] and not markup['found']
+              and not markup['ran'], 'served with another folder, the project is in the menu, with nothing of its title '
+              'or its folder\'s name as markup (%s; %s)' % (menu[0], markup))
+        no_errors(errors)
         page.close()
 
 
@@ -879,7 +1100,7 @@ def only_own_files_are_read(tmp):
             failed.append('cache.py on %s: %s' % (os.path.basename(folder), (run.stderr or run.stdout).strip()[-120:]))
         try:
             read += json.dumps(serve.read_project(folder))
-        except (Exception, SystemExit) as e:          # cache.TooLarge is a SystemExit
+        except (Exception, SystemExit) as e:          # cache.NotRead is a SystemExit
             failed.append('serve.py on %s: %s' % (os.path.basename(folder), e))
     check('theorem a' in read and not failed,
           'cache.py and serve.py finish reading each folder with a named pipe, a link to itself or odd settings'
@@ -933,6 +1154,67 @@ def settings_name_only_project_files(tmp):
     read = read_text(project + '-out', 'skip-nothing.js') + json.dumps(serve.read_project(project))
     check('A-BUILD-IS-READ' in read and 'A-FILE-IN-GIT' not in read and 'A-DEPENDENCY' not in read,
           'with "skipFolders": [], cache.py and serve.py still read nothing in .git, nor in .lake but its build')
+
+
+def other_case_is_skipped(browser, url, tmp):
+    """macOS and Windows take .LAKE and .Git for .lake and .git, and macOS also .lake written with
+    the sign of the kelvin for its k. A repository can hold such a folder, so none is entered: not by the page through the file input, nor by
+    cache.py and serve.py. The build in .lake is still read, where the file input hands it over."""
+    folders = {'case': ['.GIT/Objects.lean', '.LAKE/packages/Dep/Dep.lean', 'lean/.Lake/Dep.lean'],
+               'build': ['.LAKE/build/lib/lean/A.ilean'], 'kelvin': ['.la\N{KELVIN SIGN}e/packages/Dep/Dep.lean']}
+    for name, hidden in folders.items():
+        project, out = os.path.join(tmp, 'skip-' + name), os.path.join(tmp, 'skip-%s-out' % name)
+        write_tree(project, dict({path: 'theorem hidden : True := trivial\n' for path in hidden},
+                                 **{'A.lean': PLAIN_LEAN, 'leanbrowse.json': '{"skipFolders": []}'}))
+        run_tool('cache.py', project, '--id', 'skipped', '--out', out)
+        read = {'cache.py': read_text(out, 'skipped.js'), 'serve.py': json.dumps(serve.read_project(project))}
+        page, errors = open_page(browser, url)
+        open_folder(page, project)
+        read['the page'] = page.evaluate('() => JSON.stringify(LeanBrowse.state.source.files)')
+        no_errors(errors)
+        page.close()
+        entered = [who for who, text in read.items() if 'theorem hidden' in text or 'theorem a' not in text]
+        check(not entered, 'neither the page nor cache.py nor serve.py enters %s, which some systems take for .git or '
+                           '.lake%s' % (', '.join(path.rsplit('/', 1)[0] for path in hidden),
+                                        ': not so in %s' % ', '.join(entered) if entered else ''))
+
+
+def input_leaves_links_out(browser, url, tmp):
+    """The browser decides what the file input hands over, and none of the three hands over a symbolic link, or
+    anything through one, wherever it leads. Chromium also leaves out the folder that a link leads to, if the system
+    lists the link first. docs/limitations.md says so: if this fails, a browser has changed."""
+    project, outside = os.path.join(tmp, 'input-links'), os.path.join(tmp, 'input-outside')
+    write_tree(outside, {'Secret.lean': 'theorem secret : True := trivial\n',
+                         'build/lib/lean/A.ilean': '{"references": {}}'})
+    write_tree(project, {'A.lean': PLAIN_LEAN, 'Real/B.lean': 'theorem b : True := trivial\n'})
+    for name, target in {'Inside.lean': 'A.lean', 'Outside.lean': os.path.join(outside, 'Secret.lean'),
+                         'FolderInside': 'Real', 'FolderOutside': outside, '.lake': outside,
+                         'Broken.lean': 'nowhere.lean', 'Loop': '.'}.items():
+        os.symlink(target, os.path.join(project, name))
+    page, errors = open_page(browser, url)
+    open_folder(page, project)
+    read = page.evaluate('() => LeanBrowse.state.source.files.map(file => file.path)')
+    no_errors(errors)
+    page.close()
+    listed = os.listdir(project)
+    is_missed = browser.browser_type.name == 'chromium' and listed.index('FolderInside') < listed.index('Real')
+    check(read == (['A.lean'] if is_missed else ['A.lean', 'Real/B.lean']),
+          'Open a folder…: the file input leaves out every symbolic link, to a file or a folder, inside the project or '
+          'outside, a broken one, a loop, and a linked .lake (read: %s)' % ', '.join(read))
+
+
+def names_that_objects_have(browser, url):
+    """An address can name a copy that is not there by a name that every JavaScript object has: it opens nothing."""
+    page, errors = open_page(browser, url)
+    before = ask(page, 'openProject')['results']
+    page.evaluate("() => { location.hash = '#constructor/map'; }")
+    page.wait_for_timeout(300)
+    check(page.evaluate("() => document.querySelector('#toast').hidden") and before
+          and ask(page, 'openProject')['results'] == before,
+          'the address #constructor, a name that every JavaScript object has, is no cached copy: the open project stays, '
+          'without a message')
+    no_errors(errors)
+    page.close()
 
 
 # Run in a process of its own, which may hang: lists a folder as os.scandir does, then, before cache.py gets to them,
@@ -1003,12 +1285,9 @@ def junctions_are_not_entered(tmp):
             return info
         return types.SimpleNamespace(st_mode=info.st_mode, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
                                      st_reparse_tag=0xA0000003)          # IO_REPARSE_TAG_MOUNT_POINT: a junction
-    os.lstat = lstat
-    try:
+    with patch.object(os, 'lstat', lstat):
         paths, skip, _, _ = cache.read_settings(project)
         read = json.dumps(cache.collect(project, paths, skip))
-    finally:
-        os.lstat = real_lstat
     check('theorem a' in read and 'THROUGH-A-JUNCTION' not in read,
           'cache.py does not enter a folder that is a junction, as on Windows (simulated here)')
 
@@ -1024,21 +1303,20 @@ def limits_stop_reading(tmp):
           'cache.py stops at a folder %d deep: it says so, without a traceback, and saves nothing (%s)'
           % (cache.DEPTH_LIMIT + 1, run.stderr.strip()[-100:]))
 
-    # all four limits, DEPTH_LIMIT again among them, lowered for this small project
+    # all five limits, DEPTH_LIMIT again among them, lowered for this small project
     project = os.path.join(tmp, 'many')
     files = {'A.lean': PLAIN_LEAN, 'B.lean': '-- %s\n' % ('b' * 5000), 'deeper/a/b/c/C.lean': '-- c\n'}
     files.update(('Many/M%d.lean' % i, '-- one of many files\n' * 3) for i in range(30))
     write_tree(project, files)
-    for limit, lowered in {'ENTRY_LIMIT': 30, 'DEPTH_LIMIT': 3, 'FILE_LIMIT': 4000, 'TOTAL_LIMIT': 6000}.items():
-        out, before = os.path.join(tmp, 'many-out-' + limit), getattr(cache, limit)
-        setattr(cache, limit, lowered)
+    for limit, lowered in {'ENTRY_LIMIT': 30, 'DEPTH_LIMIT': 3, 'LEAN_LIMIT': 32, 'FILE_LIMIT': 4000,
+                           'TOTAL_LIMIT': 6000}.items():
+        out = os.path.join(tmp, 'many-out-' + limit)
         try:
-            cache.save(project, 'many', out)
+            with patch.object(cache, limit, lowered):
+                cache.save(project, 'many', out)
             said = 'it was saved'
         except SystemExit as e:
             said = str(e)
-        finally:
-            setattr(cache, limit, before)
         check(said.startswith('Stopped reading') and limit in said and not os.path.exists(out),
               'past %s, cache.py stops, names the limit, and saves nothing (%s)' % (limit, said[-90:]))
 
@@ -1058,11 +1336,17 @@ def hostile_checks(browser, url):
         project = os.path.join(tmp, 'hostile')
         results = hostile_project(project)
         attempt('Open a folder…', opened_as_folder, browser, url, project, results)
+        attempt('copies that another page wrote', copies_from_another_page, browser, url)
         attempt('cached copy', opened_from_cache, browser, url, project, results)
         attempt('Lake’s traces', traces_keep_only_hashes, browser, url, project)
         attempt('library names', library_list, browser, url, tmp)
+        attempt('warnings with text of the project', hostile_warnings, browser, url, tmp)
         attempt('Safari’s line about .lake', safari_line_only_when_due, browser, url, tmp)
         attempt('the folder of the lakefile', lake_folder_as_text, browser, url, tmp)
+        attempt('folders like .git and .lake', other_case_is_skipped, browser, url, tmp)
+        if os.name != 'nt':
+            attempt('symbolic links through the file input', input_leaves_links_out, browser, url, tmp)
+        attempt('a name that objects have', names_that_objects_have, browser, url)
         # once is enough for the tools, which do not depend on the browser, and for the tour through serve.py
         if browser.browser_type.name != 'chromium':
             return

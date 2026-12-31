@@ -33,11 +33,13 @@ section Helpers
 theorem zero_add (a : MyNat) : add zero a = a := by
   induction a <;> simp [*, add]
 
-@[blueprint
+-- `private`: only this file can use it. LeanBrowse draws it with a dashed border. Without the label
+-- "lem:succ-add", a `\cref` would have to call it _private.Example.MyNat.0.MyNat.succ_add.
+@[blueprint "lem:succ-add"
   (latexEnv := "lemma")
   (statement := /-- For any natural numbers $a, b$, $(a + 1) + b = (a + b) + 1$. -/)
   (proof := /-- Induction on $b$. -/)]
-theorem succ_add (a b : MyNat) : add (succ a) b = succ (add a b) := by
+private theorem succ_add (a b : MyNat) : add (succ a) b = succ (add a b) := by
   induction b <;> simp [*, add]
 
 end Helpers
@@ -48,7 +50,7 @@ end Helpers
 @[blueprint
   (title := /-- Addition is commutative -/)
   (statement := /-- For any natural numbers $a, b$, $a + b = b + a$. -/)
-  (proof := /-- Induction on $b$, using \cref{MyNat.zero_add} and \cref{MyNat.succ_add}. -/)]
+  (proof := /-- Induction on $b$, using \cref{MyNat.zero_add} and \cref{lem:succ-add}. -/)]
 theorem add_comm (a b : MyNat) : add a b = add b a := by
   induction b with
   | zero => simp [add]

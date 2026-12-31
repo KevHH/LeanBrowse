@@ -1,6 +1,6 @@
 # Algorithms
 
-How LeanBrowse gets from source text to a picture. This page is for readers who know mathematics but not graph drawing. Each part says what is **guaranteed**; some also say what is not, or what is only a **rule of thumb**.
+This page describes how LeanBrowse turns source text into a picture. It is for readers who know mathematics but not graph drawing. Each part says what is **guaranteed**; some also say what is not, or what is only a **rule of thumb**.
 
 1. [From text to arrows](#1-from-text-to-arrows), and [what is not finished](#not-finished)
 2. [Hiding results](#2-hiding-results)
@@ -22,7 +22,12 @@ Only tagged declarations are drawn. But a proof often reaches a tagged result th
 
 - stands earlier in the same file, or
 - stands in the same `mutual` block, or
-- is not private and stands in a file that this file imports, directly or through others.
+- is not private and stands in a file that this file imports, directly or through others, or
+- is private and stands in a file that this file imports with `import all`.
+
+In Lean's module system, a file does not pass on all that it imports. If this file starts with `module`, it sees the files that it imports itself, and those that they in turn import with `public import`. For a file imported with `import all`, it also sees what that file itself sees.
+
+A `\cref` may name a result of any file that this one imports, directly or through others, whether it is passed on or not.
 
 **What a name means.** The same short name can belong to several declarations. A name written in the code is tried with these prefixes in turn, and the first that gives a visible declaration is taken:
 
@@ -37,7 +42,7 @@ For `h.bar`, where the signature or a `variable` line says `h : Foo`, the name i
 
 If the type of `h` is not written, or the project has no such name, LeanBrowse guesses. It links `bar` only when one visible declaration alone ends in `.bar`, and `bar` has at least six characters. Letters, digits, `_`, `'`, `!` and `?` all count, and a character outside Unicode's Basic Multilingual Plane, such as 𝓝 or 𝕜, counts as two. Such a link is marked *likely*. Where the build recorded a name at that place, Lean's answer counts and nothing is guessed.
 
-Six is a number chosen by hand, not a setting; [The six characters](#the-six-characters) shows how well it does.
+The number six was chosen by hand and is not a setting. [The six characters](#the-six-characters) shows how well this choice does.
 
 In `h.toFoo.bar`, `toFoo` is the project's declaration of that name if there is one, and `bar` is then looked up in the type of its value. Otherwise `bar` is looked up in `Foo`, since Lean names the field that leads to a parent structure `Foo` this way.
 
@@ -82,7 +87,7 @@ theorem clt : True := trivial
   <img src="images/algorithms-arrows-light.svg" alt="Four results in a row: step, drift, lln and clt. Solid arrows run from step to drift and from drift to lln. Dotted arrows with a hollow head run from lln to clt, and from step over drift to lln.">
 </picture>
 
-The code of `lln` never says `step`: Lean fills it in for the `_`. So the arrow from `step` to `lln` rests on the citation alone, although it is right.
+The code of `lln` never says `step`, because Lean fills it in for the `_`. So the arrow from `step` to `lln` rests on the citation alone, although it is right.
 
 **Lean's own arrows.** `lake build :blueprint` makes [LeanArchitect](https://github.com/hanwenzhu/LeanArchitect) write, for each result, the tagged results that its compiled statement and proof use, looking through untagged declarations. If these files are there and up to date (see [Which source decides](#which-source-decides)), each such dependency is a solid arrow, *recorded by Lean*. In the example it would make the arrow from `step` to `lln` solid.
 
@@ -90,7 +95,7 @@ An arrow from the code that Lean does not have is marked *not in Lean's own grap
 
 > [!NOTE]
 > **Guaranteed:** nothing an author writes, and nothing the compiled blueprint lacks, removes a solid arrow.
-> The solid arrows form no cycle if no two files import each other, there is no `mutual` block, and every result is a single declaration. For then what a declaration can see comes before it in one fixed order.
+> The solid arrows form no cycle if no two files import each other, there is no `mutual` block, and every result is a single declaration. In that case, what a declaration can see comes before it in one fixed order.
 >
 > **Not guaranteed:** that the arrows are the true ones. [How well it works](#how-well-it-works) has the figures.
 
@@ -106,7 +111,7 @@ A project can hold three sources about the same results. LeanBrowse always start
 | 2. The build: `.lake/build/lib/lean/**/*.ilean`, one for each Lean file | `lake build`, or `lake build :blueprint` | for each Lean file that has one, as far as it still matches that file |
 | 3. The compiled blueprint: `.lake/build/blueprint/module/**/*.artifacts/*.tex`, one for each result | `lake build :blueprint` | for each Lean file that has not changed since, nor anything of the project that it imports |
 
-`lake build :blueprint` writes both: it compiles the project first, as `lake build` does. So one command gives LeanBrowse everything that Lean can tell it.
+`lake build :blueprint` writes both, because it compiles the project first, as `lake build` does. So one command gives LeanBrowse everything that it reads from Lean.
 
 Each question has its own answer:
 
@@ -117,12 +122,12 @@ Each question has its own answer:
 | What a name in the code means | The build, where it recorded a name at that place. Elsewhere the text, by the rules above. A mention that either finds counts. |
 | Whether a link is only *likely* | Likely if it was found by spelling alone. A record of the build or of the compiled blueprint for the same link takes the doubt away. |
 | A link that Lean finds and the text does not, such as an instance or a `simp` lemma | The compiled blueprint adds it, solid, *recorded by Lean*. |
-| A link that the text finds and Lean does not | It stays. If the compiled blueprint is used and has this result, the link is marked *not in Lean's own graph*. |
+| A link that the text finds and Lean does not | It stays. If the compiled blueprint is used and has this result, the link is marked *not in Lean's own graph*. But not a link that only a proof uses, where declarations share a label and LeanArchitect leaves that proof out: [Fixed choices](fixed-choices.md#the-build-and-the-compiled-blueprint). |
 | A link that only the author wrote, with `\cref` or in `uses` or `proofUses` | Dotted, unless the code or the compiled blueprint has it too; then solid. One that only `uses` or `proofUses` gives stays dotted even when the compiled blueprint lists it, because LeanArchitect copies those fields into that list. |
 | Not finished | Either source is enough: `sorry`, `admit` or `sorry_using` in the text, or no `\leanok` in the compiled blueprint. Each sees something that the other does not. |
 | Library names, with a green dashed underline | The build. Without one, the list of names from the online documentation, if you ask for it. Otherwise none. |
 
-**Nothing is taken away but guesses.** The build and the compiled blueprint add links, take doubt away and mark disagreements. They never remove a link that the text shows for sure, nor a result, and they never change a result's text. Only the build can replace a guess: where it recorded which declaration a name means, Lean's answer counts instead. Where Lean and the text disagree, you see both and can read the code.
+**Only guesses are replaced.** The build and the compiled blueprint add links and confirm *likely* ones, and the compiled blueprint also marks disagreements. They never remove a link that the text shows for sure, nor a result, and they never change a result's text. Only the build can replace a guess. Where it recorded which declaration a name means, Lean's answer counts instead. Where Lean and the text disagree, you see both and can read the code.
 
 **How fresh each must be.** The build and the compiled blueprint are checked differently, because they can go stale differently.
 
@@ -130,7 +135,7 @@ Each question has its own answer:
 
   If the file still has the fingerprint of its build, a record of notation such as `ℝ`, which the text does not spell, is used too; if the file has changed since its build, it is not. The start panel says how many files changed.
 
-- The compiled blueprint is checked module by module. Lake records, beside each module's blueprint files, a fingerprint of the build that they were written from. A module's files are used when they were written from its latest build, and that module and every module of the project that it imports, directly or not, still have the text that Lake compiled.
+- The compiled blueprint is checked module by module. Lake records, beside each module's blueprint files, a fingerprint of the build that they were written from. A module's files are used when none is missing or cut short, they were written from its latest build, and that module and every module of the project that it imports, directly or not, still have the text that Lake compiled.
 
   Otherwise that module's files are not used, the start panel says which part of the arrows comes from the text, and the other modules' files are still used. Run `lake build :blueprint` to renew it.
 
@@ -140,8 +145,8 @@ Each question has its own answer:
 
 **What the page says about them.**
 
-- The start panel says whether the arrows were checked against the compiled blueprint, or warns that they come from the text, and whether it is out of date.
-- Over Map and Focus the same warning stays as long as the arrows come from the text.
+- The start panel says whether the arrows were checked against the compiled blueprint, or warns that they come from the text, whether it is out of date, and which files with results have no part in it.
+- Over Map and Focus, the same warning stays as long as the arrows come from the text.
 - The note about library names, near the end of the start panel and under the Lean source, says whether they come from the build, and how many files have changed since it.
 - In the details panel, each link says where it was found: see [The details panel](user-guide.md#the-details-panel).
 
@@ -152,9 +157,9 @@ Each question has its own answer:
 
 ### Not finished
 
-What is read from the code also says which results are not finished. It uses the same rows of untagged declarations as the solid arrows, except that it does not follow a step that is only a guess: a guess must not make a finished result look unfinished.
+What is read from the code also says which results are not finished. It uses the same rows of untagged declarations as the solid arrows, except that it does not follow a step that is only a guess, because a guess must not make a finished result look unfinished.
 
-A result is not finished if `sorry`, `admit` or `sorry_using` stands in its code, or in some untagged $h_m$ of a row $v,\ h_1,\ \dots,\ h_m$ in which each declaration mentions the next. As in LeanArchitect, the row stops at tagged declarations. With a compiled blueprint, a result is also not finished if it lacks `\leanok`: either source of evidence is enough.
+A result is not finished if `sorry`, `admit` or `sorry_using` stands in its code, or in some untagged $h_m$ of a row $v,\ h_1,\ \dots,\ h_m$ in which each declaration mentions the next. As in LeanArchitect, the row stops at tagged declarations. With a compiled blueprint, a result is also not finished if it lacks `\leanok`. Either source of evidence is enough.
 
 The progress that colour can show, such as *ready to prove*, is worked out from this and from the arrows: see [Progress](user-guide.md#progress).
 
@@ -182,14 +187,14 @@ on which every $h_i$ is hidden. It is solid only if a path of solid arrows alone
 
 *Code: `transitiveReduction` and `makeView` in [`js/graph.js`](../js/graph.js)*
 
-If $u \to v \to w$, then an arrow $u \to w$ adds no new path. It is drawn all the same, unless **Simplify links** is on: then such arrows are hidden, and the others look as they always do. On the map and in Focus, a chosen result still shows all its own arrows.
+If $u \to v \to w$, then an arrow $u \to w$ adds no new path. It is drawn all the same, unless **Simplify links** is on. Then such arrows are hidden, and the others look the same as before. On the map and in Focus, a chosen result still shows all its own arrows.
 
 Call two results *entangled* if each leads to the other. An arrow $u \to w$ is *implied* if $u$ and $w$ are not entangled and some $v$, entangled with neither, has $u$ leading to $v$ and $v$ leading to $w$. Let $R(F)$ be a set $F$ of arrows without its implied ones.
 
 > [!NOTE]
-> **Guaranteed:** with **Simplify links** off, every arrow is drawn. With it on, $R(F)$ is drawn (past 2,000,000 pairs of results in which one leads to the other, counting the results of a cycle as one, no link counts as implied: [Fixed choices](fixed-choices.md#limits)), and in $R(F)$ who leads to whom is the same as in $F$, so no path is lost.
+> **Guaranteed:** with **Simplify links** off, every arrow is drawn. With it on, $R(F)$ is drawn, and in $R(F)$ who leads to whom is the same as in $F$, so no path is lost. Past 2,000,000 pairs of results in which one leads to the other, counting the results of a cycle as one, no link counts as implied ([Fixed choices](fixed-choices.md#limits)).
 >
-> If there are no cycles, it is the smallest subset of $F$ with this property. This is the *transitive reduction* of Aho, Garey and Ullman (1972).
+> If there are no cycles, $R(F)$ is the smallest subset of $F$ with this property. This is the *transitive reduction* of Aho, Garey and Ullman (1972).
 >
 > **Not guaranteed:** the smallest set when there are cycles. No arrow inside a cycle counts as implied.
 
@@ -199,7 +204,7 @@ Let $S$ be the solid arrows and $D$ the dotted ones. The author's word must not 
 R(S) \;\cup\; \bigl( R(S \cup D) \setminus S \bigr).
 ```
 
-In the example above, the dotted arrow from `step` to `lln` is hidden, because `step → drift → lln` implies it. In the public project HironakaLean-public, 2,983 of 10,142 links stay (9 December 2026). A line that stands for several links is hidden only if all of them are implied.
+In the example above, the dotted arrow from `step` to `lln` is hidden, because `step → drift → lln` implies it. In the public project HironakaLean-public, 2,981 of 10,149 links stay (31 December 2026). A line that stands for several links is hidden only if all of them are implied.
 
 ## 4. Folding
 
@@ -221,7 +226,7 @@ n(x, y) = \#\{\, u \to v \;:\; u \text{ in } x,\ v \text{ in } y \,\}
   <img src="images/algorithms-folding-light.svg" alt="Two boxes: Chapter 1 holds a1 and a2, and Chapter 2 holds b. An arrow runs from a1 to b, and another from b back to a2.">
 </picture>
 
-This is where most cycles on a map come from. In HironakaLean-public no result is in a cycle, yet 5 of the 124 boxes that contain arrows have one among their parts (9 December 2026, at the commit in [How well it works](#how-well-it-works)).
+Most cycles on a map arise in this way. In HironakaLean-public no result is in a cycle, yet 5 of the 124 boxes that contain arrows have one among their parts (9 December 2026, at the commit in [How well it works](#how-well-it-works)).
 
 <details>
 <summary>When are results themselves in a cycle?</summary>
@@ -250,7 +255,7 @@ Items stand in **layers**, and arrows run from earlier layers to later ones. Thi
 | Step | Problem | Method | What is guaranteed |
 | --- | --- | --- | --- |
 | [1](#step-1-no-cycles) | Which arrows to turn round, so that there is no cycle | reading order | no cycle is left |
-| [2](#step-2-layers) | The layer of each item | network simplex | the arrows are as short in total as they can be, up to some 1,500 to 3,500 joined items, fewer the more arrows join them; past that, the layers are valid but not the best |
+| [2](#step-2-layers) | The layer of each item | network simplex | the arrows are as short in total as they can be, unless the limit on the work is reached, which in our tests took some 1,500 to 3,500 joined items; past it, the layers are valid but not the best |
 | [3](#step-3-the-order-in-a-layer) | The order inside each layer | averages, then swaps | no more crossings than in reading order |
 | [4](#step-4-positions) | The place of each item in its layer | four tries, the middle two averaged | items do not overlap |
 | [5](#step-5-lines) | The course of each line | one at a time | no line runs through an item, within the limit on points of step 3; past it, long lines are drawn straight and may cross items |
@@ -261,7 +266,7 @@ Parts of the picture that no arrow joins are drawn one by one and then packed in
 
 Layers need a set of arrows without cycles. So some arrows are turned round for the calculation, and drawn the right way in the end. Number the items: the boxes first, then the results, each in reading order. An arrow $u \to v$ is turned round if $u$ and $v$ are entangled and $u$ has the higher number.
 
-No cycle can be left: it would lie inside one group of entangled items, where every arrow now goes to a higher number. If there was no cycle at the start, no arrow is turned.
+No cycle can be left, because it would lie inside one group of entangled items, where every arrow now goes to a higher number. If there was no cycle at the start, no arrow is turned.
 
 Finding the *fewest* arrows to turn round is a hard problem (NP-hard), and this rule can turn more than needed. In return, the picture follows the order in which the outline presents the results.
 
@@ -305,7 +310,7 @@ So this step is a rule of thumb. It starts from the same order, boxes first and 
 
 On 3,000 random graphs with two or three layers of four or five items, the order found was the best possible in 59% of cases. In total there were 14,700 crossings, against 44,210 in reading order and 11,654 at best.
 
-A drawing gets at most 350,000 such points. A crafted project can ask for millions: 3,000 results that each use the one before and the first need 4.5 million. Past the limit, only lines between neighbouring layers are routed; the others are drawn straight, may cross items, and the box says so. The largest drawing in the public projects needs 34,679 (9 December 2026).
+A drawing gets at most 350,000 such points. A crafted project can ask for millions: 3,000 results that each use the one before and the first need 4.5 million. Past the limit, only lines between neighbouring layers are routed. The others are drawn straight and may cross items, and the box shows a message about this. The largest drawing in the public projects needs 34,679 (9 December 2026).
 
 ### Step 4: positions
 
@@ -321,12 +326,12 @@ Lines turn only in the gaps and keep their distance inside the layers, so none r
 
 ## How well it works
 
-Unless a figure gives its own date, those in this part were measured on 3 December 2026, and checked again on 7 December, on these public projects. The links of HironakaLean-public, QECLean and graphon were measured again on 9 December. Those about links come from `tools/check.py --samples`, or from the reader run directly.
+Unless a figure gives its own date, those in this part were measured on 3 December 2026, and checked again on 7 December, on these public projects. The table below was measured again on 31 December 2026. Those about links come from `tools/check.py --samples`, or from the reader run directly.
 
 | Project | Commit | Results | Links | Dotted |
 | --- | --- | ---: | ---: | ---: |
-| [PrimeNumberTheoremAnd](https://github.com/AlexKontorovich/PrimeNumberTheoremAnd) | `a4fb6989` | 951 | 2,037 | 108 |
-| [HironakaLean-public](https://github.com/daattavya98/HironakaLean-public) | `2984ad75` | 950 | 10,142 | 699 |
+| [PrimeNumberTheoremAnd](https://github.com/AlexKontorovich/PrimeNumberTheoremAnd) | `a4fb6989` | 951 | 2,043 | 108 |
+| [HironakaLean-public](https://github.com/daattavya98/HironakaLean-public) | `2984ad75` | 950 | 10,149 | 698 |
 | [formal-mathfin](https://github.com/formal-applied-math/formal-mathfin) | `7ce7adf4` | 179 | 435 | 0 |
 | [QECLean](https://github.com/QECLean/QECLean) | `47876ae4` | 88 | 582 | 14 |
 | [graphon](https://github.com/cameronfreer/graphon) | `9f7be59f` | 61 | 351 | 0 |
@@ -337,7 +342,7 @@ The links are those read from the text, except in the formal-mathfin row, which 
 
 ### How long a project takes to open
 
-Measured on 8 December 2026 on a computer with an Apple M4 (10 cores, 32 GB) and macOS 27.2.1, in Chromium. Each time the browser was new, with nothing cached, and the time runs from asking for the project to the map drawn. Each figure is the median of three runs. The page was served from the same computer, so downloading a copy is not included: its size is given instead.
+Measured on 8 December 2026 on a computer with an Apple M4 (10 cores, 32 GB) and macOS 27.2.1, in Chromium. Each time the browser was new, with nothing cached, and the time runs from asking for the project to the map drawn. Each figure is the median of three runs. The page was served from the same computer, so downloading a copy is not included. Its size is given instead.
 
 | Project | A copy, as on the demo site | Reading, part of the copy's time | Size of the copy (compressed) | **Open a folder…** in Chrome, Edge or Firefox | `tools/serve.py` |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -346,16 +351,17 @@ Measured on 8 December 2026 on a computer with an Apple M4 (10 cores, 32 GB) and
 | formal-mathfin | 1.7 s | 1.3 s | 10.4 MB (2.4 MB) | 1.8 s; built, 26 s | 1.8 s; built, 2.2 s |
 | QECLean | 0.4 s | 0.2 s | 1.8 MB (0.4 MB) | 0.3 s | 0.4 s |
 | graphon | 0.8 s | 0.5 s | 4.8 MB (1.1 MB) | 0.6 s | 0.8 s |
-| infinity-cosmos | 0.2 s | 0.04 s | 1.0 MB (0.15 MB) | 0.1 s; built, 4.0 s | 0.3 s; built, 0.3 s |
-| cliquefree | 0.3 s | 0.06 s | 2.0 MB (0.3 MB) | 0.1 s; built, 21 s | 0.3 s; built, 0.3 s |
+| infinity-cosmos | 0.2 s | 0.04 s | 0.7 MB (0.13 MB) | 0.1 s; built, 4.0 s | 0.3 s; built, 0.3 s |
+| cliquefree | 0.3 s | 0.06 s | 1.3 MB (0.24 MB) | 0.1 s; built, 21 s | 0.3 s; built, 0.3 s |
 
-- **A copy** is what `tools/website.py` publishes and `tools/cache.py` saves. Those of cliquefree and infinity-cosmos hold their compiled blueprints, as on the demo site. Over the internet the download comes on top: a web host such as GitHub Pages sends a copy compressed, at the size in brackets.
-- **Reading** is most of the time for a large project. LeanBrowse reads every Lean file again each time it opens a project, and then draws the map with its boxes closed, which is quick.
+- **A copy** is what `tools/website.py` publishes and `tools/cache.py` saves. Those of cliquefree and infinity-cosmos hold their build and compiled blueprints, as on the demo site; their sizes are of 24 December 2026. Over the internet the time for the download is added. A web host such as GitHub Pages sends a copy compressed, at the size in brackets.
+- **The page itself** is about 0.3 MB compressed. With nothing cached, over a simulated connection of 10 Mbit/s (40 ms delay), the page with its example was ready in 1.4 s, and over 1.6 Mbit/s (150 ms) in 3.1 s (24 December 2026; the median of three runs). Its scripts are fetched together; one after another, as before, the same took 7.2 and 13.2 s.
+- **Reading** is most of the time for a large project. LeanBrowse reads a project again each time it opens it, and then draws the map with its boxes closed, which is quick. It reads the Lean files with a tag or a hint and those that they import, and looks up names only where a result can lead, so the rest of a large library costs little. The times in the table are from before that (25 December 2026): reading three of these projects now takes less than half as much of the processor's time.
 - **A folder** was opened through the file input, as Chrome, Edge and Firefox open one: once as a fresh clone, and, for the three projects built here, once more with its `.lake` folder: 163,454 files for formal-mathfin, 148,084 for cliquefree and 32,242 for infinity-cosmos.
 
-  The file input hands the page a list of every file in the folder, Mathlib's included, before the page can skip them. That is the 4 to 26 seconds; the very first time, before the disk had them in memory, formal-mathfin took 37.
+  The file input hands the page a list of every file in the folder, Mathlib's included, before the page can skip them. This accounts for the 4 to 26 seconds. The very first time, before the disk had them in memory, formal-mathfin took 37.
 
-  Safari leaves out `.lake` ([Troubleshooting](limitations.md#messages-about-the-build)): a built project opens as fast as a fresh clone, but without its build. `tools/serve.py` reads only the files it needs.
+  Safari leaves out `.lake` ([Troubleshooting](limitations.md#messages-about-the-build)), so a built project opens as fast as a fresh clone, but without its build. `tools/serve.py` reads only the files it needs.
 
 ### Are the arrows right?
 
@@ -373,9 +379,9 @@ Measured on 8 December 2026 on a computer with an Apple M4 (10 cores, 32 GB) and
 
 In the four that the build alone misses in formal-mathfin, no name in the source shows the dependency. Most results of infinity-cosmos are Mathlib's, and their uses lie in Mathlib's code, which the text does not show. With the compiled blueprint, a link that only the text finds stays, marked as *not in Lean's own graph* or as the author's word.
 
-**Compared with the authors.** In two large projects the proof ideas cite the results they use. Where the citing code also names the cited result, LeanBrowse finds the link in 1,430 of 1,442 cases (HironakaLean-public) and 391 of 392 (PrimeNumberTheoremAnd), measured on 9 December 2026. This measures what is missed, not what is wrong.
+**Compared with the authors.** In two large projects the proof ideas cite the results they use. Where the citing code also names the cited result, LeanBrowse finds the link in 1,431 of 1,442 cases (HironakaLean-public) and 391 of 392 (PrimeNumberTheoremAnd), measured on 31 December 2026. These figures measure missed links, but not wrong ones.
 
-Three compiled projects are a small sample. Projects that rely more on type classes, automation or a library may do worse without the compiled blueprint, with a build or without: the build records what the text names, not the instances and `simp` lemmas that Lean finds by itself. So the page warns whenever it reads arrows without the compiled blueprint.
+Three compiled projects are a small sample. Projects that rely more on type classes, automation or a library may do worse without the compiled blueprint, with a build or without, because the build records what the text names, not the instances and `simp` lemmas that Lean finds by itself. So the page warns whenever it reads arrows without the compiled blueprint.
 
 ### Compared with other layout engines
 
@@ -394,11 +400,11 @@ Most of the difference comes from how the map is drawn: each open box is laid ou
 
 Lean's order does not let LeanBrowse skip the search for cycles. Folding makes cycles that no result has ([Folding](#4-folding)), so [step 1](#step-1-no-cycles) still finds every group of entangled items.
 
-What reading order settles is which arrows are turned round: general engines choose them by a rule of thumb, and ours keeps the order in which the outline presents the results. That makes the drawing stable and the code short. It saves almost no time, because finding the cycles takes time in proportion to the size of a box either way.
+Reading order settles which arrows are turned round. General engines choose them by a rule of thumb, and ours keeps the order in which the outline presents the results. This makes the drawing stable and the code short. It saves almost no time, because finding the cycles takes time in proportion to the size of a box either way.
 
 ## Fixed choices
 
-Some rules rest on a number chosen by hand, not worked out: [Fixed choices](fixed-choices.md) lists each of them, with what backs it. The one measured in detail is below.
+Some rules rest on a number chosen by hand, not worked out. [Fixed choices](fixed-choices.md) lists each of them, with what backs it. The one measured in detail is below.
 
 ### The six characters
 
@@ -412,7 +418,7 @@ Without a build, LeanBrowse has to guess `h.bar` when the type of `h` is not wri
 | 8 characters | 504 | 57 | 90% |
 | 11 characters | 418 | 2 | 99.5% |
 
-Length is a weak sign. Most wrong guesses are names that Mathlib or a structure field also uses, which the text alone cannot see: `measurable` and `integrable` have 10 characters, and of the guesses with 10 characters only 29% are right. The figure at 11 rests on a few names in one project, so it is no reason to choose 11.
+The length of a name is a weak sign. Most wrong guesses are names that Mathlib or a structure field also uses, which the text alone cannot see: `measurable` and `integrable` have 10 characters, and of the guesses with 10 characters only 29% are right. The figure at 11 rests on a few names in one project, so it is no reason to choose 11.
 
 Read without its build, formal-mathfin gets 84 *likely* links (10 direct, 74 through untagged declarations), of which 75 are in Lean's own graph of 435.
 
@@ -423,7 +429,7 @@ infinity-cosmos gets 21 likely links, all of this second sort, of which 15 are i
 
 These links were counted on 9 December 2026, at the commits of the demo site, reading each project without its `.lake` folder.
 
-With a build, LeanBrowse guesses only where the build recorded no name, for example in a file changed since the build. The compiled blueprint removes no guess: it confirms it, or marks it *not in Lean's own graph*.
+With a build, LeanBrowse guesses only where the build recorded no name, for example in a file changed since the build. The compiled blueprint confirms a guess or marks it *not in Lean's own graph*, but never removes it.
 
 ## Papers
 

@@ -1,7 +1,8 @@
 A copy of examples/first-project with a second file, Example/Extra.lean, of cases for the compiled blueprint:
 unfinished results (sorry in an untagged helper, admit, sorry_using, an instance Lean finds by itself), an axiom,
 an instance used without its name, a simp lemma the proof names but does not use, a `-name` and a `uses` field.
-Labels have no colons, so that the files below can be checked out on any system.
+Labels have no colons, so that the files below can be checked out on any system. Here succ_add is neither private
+nor labelled, as Example/Extra.lean uses it.
 
 .lake/build/blueprint/ is what `lake build :blueprint` wrote for it with Lean 4.31.0 and LeanArchitect v4.31.0,
 with the absolute path of the folder it was built in replaced by /path/to/compiled. Used by tools/tests.html and

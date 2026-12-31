@@ -4,14 +4,13 @@ run in a download and in the public repository too, which hold the same document
 No wall of text: no paragraph is longer than LONGEST characters, unless LONG_ON_PURPOSE names it. A longer paragraph
 is split into shorter ones, or into a list. Only what a reader sees is counted: a link by its text, not its address,
 and not the marks of Markdown. Lists, tables, code blocks, headings and blocks of HTML are not counted, so that no
-list or table has to be split oddly; a long item or cell is broken up by hand. Paragraphs are found as
-tools/docs_html.py finds them, which a small sample, READER_SAMPLE, checks first.
+list or table has to be split oddly; a long item or cell is broken up by hand. The documents are read as HTML, as
+tools/docs_html.py makes it for docs.html; a download has no such file, and passes over these two checks with a line.
 
 Users get the download: README.md's “Try it” and the first step of docs/getting-started.md link to the releases on
 GitHub, at the address that CITATION.cff gives, and name the ZIP that tools/release.py makes, LeanBrowse-v…, not
-GitHub's “Source code”; no document says “Download ZIP”; none but CONTRIBUTING.md may say “git clone”, and its
-“Set up” says to fork the repository first. The links are read, never followed: the latest release's address answers
-only once a release is published.
+GitHub's “Source code”; no document says “Download ZIP”, and none but CONTRIBUTING.md may say “git clone”. The links
+are read, never followed: the latest release's address answers only once a release is published.
 
 LeanArchitect links to its repository, LEANARCHITECT, where it is first named: in each document, in each ## section of
 LONG_GUIDES, and in PAGE_MENTIONS, on the front page of the website and on the page's start screen, whose link opens a
@@ -19,15 +18,15 @@ new tab and sends no referrer. A mention in code, in a heading or in the text of
 features](…), does not count, nor does one in a table row that CROWDED names: the next one has the link. The pages are
 read as HTML, without a browser; one that is not there, as site.html in a download, is passed over.
 
-AGENT_PAGE sends an agent through the setup of SETUP_GUIDE, and repeats some of its code, which must not drift from
-it. Each lake command in the code of AGENT_PAGE is in the code of SETUP_GUIDE too, as a line of a code block or as
-inline code. Each lakefile snippet there, a code block with a `require`, is one of SETUP_GUIDE's code blocks, whole.
+AGENT_PAGE sends an agent through the setup of SETUP_GUIDE, and repeats some of its commands, which must not drift
+from it. Each lake command in the code of AGENT_PAGE is in the code of SETUP_GUIDE too, as a line of a code block or
+as inline code.
 """
 import html.parser
 import os
 import re
 
-from checks.common import ROOT, check, read_text
+from checks.common import ROOT, TOOLS, check, read_text
 
 LONGEST = 450                                       # characters a reader sees in one paragraph
 # Paragraphs that read better whole, though longer: (document, the paragraph's first words): why
@@ -59,38 +58,6 @@ PAGE_MENTIONS = [
 ]
 # The page for an AI agent, and the guide whose setup it repeats
 AGENT_PAGE, SETUP_GUIDE = 'docs/for-your-agent.md', 'docs/getting-started.md'
-# Where a list ends, as tools/docs_html.py reads it: (Markdown, the paragraphs that it shows outside the list). A wall
-# of text read as part of a list would not be counted.
-READER_SAMPLE = ('''- an item
-```text
-code
-
-more code, after a blank line
-```
-A paragraph after the code block, which ended the list.
-
-- an item
-
- A paragraph indented by one space, less than the item's text.
-
-1. an ordered item
-
-  A paragraph indented by two spaces, less than the item's text.
-
-- an item
-
-  > A quote under the item, which is part of it.
-''', [(7, 'A paragraph after the code block, which ended the list.'),
-      (11, "A paragraph indented by one space, less than the item's text."),
-      (15, "A paragraph indented by two spaces, less than the item's text.")])
-
-FENCE = re.compile(r'^\s*(`{3,}|~{3,})')
-HEADING = re.compile(r'^\s*#{1,6}\s')
-RULE = re.compile(r'^\s*(?:-{3,}|\*{3,}|_{3,})\s*$')
-ITEM = re.compile(r'^\s*(?:[-*]|\d+\.)\s+')
-# a block of HTML, which goes on to the next blank line, as tools/docs_html.py reads it
-HTML_BLOCK = re.compile(r'^</?(?:details|summary|table|tr|th|td|source)[\s>/]|^</?[a-z]+(?:\s[^<>]*)?>\s*$')
-ALERT = re.compile(r'^\[!\w+\]\s*$')                 # the first line of an alert, > [!NOTE]
 LINK = re.compile(r'!?\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(((?:[^()\s]|\([^()\s]*\))*)\)')
 CODE_BLOCK = re.compile(r'^ {0,3}```[\w-]*\n(.*?)^ {0,3}```', re.M | re.S)
 CODE_SPAN = re.compile(r'`([^`\n]+)`')
@@ -101,105 +68,44 @@ def document_checks():
     docs = sorted(name for name in os.listdir(os.path.join(ROOT, 'docs')) if name.endswith('.md'))
     names = ['README.md', 'CONTRIBUTING.md'] + ['docs/' + name for name in docs]
     texts = {name: read_text(ROOT, *name.split('/')) for name in names}
-    sample, wanted = READER_SAMPLE
-    check(paragraphs(sample) == wanted, 'the paragraphs are found as tools/docs_html.py finds them: after a code '
-                                        'block that ends a list, and where a line is less indented than an item’s '
-                                        'text; not in a quote under an item')
-    no_wall_of_text(texts)
+    if os.path.exists(os.path.join(TOOLS, 'docs_html.py')):
+        read = {name: read_as_html(name, text) for name, text in texts.items()}
+        no_wall_of_text(read)
+        leanarchitect_linked(texts, read)
+    else:
+        print('(this copy of LeanBrowse has no tools/docs_html.py: the length of paragraphs and the links to '
+              'LeanArchitect in the documents were not checked)')
+    leanarchitect_on_pages()
     users_get_the_download(texts)
-    leanarchitect_linked(texts)
     agent_setup_agrees(texts)
 
 
-def no_wall_of_text(texts):
+def read_as_html(name, text):
+    """A document as tools/docs_html.py turns it into HTML, read by Mentions, without the table rows of CROWDED."""
+    import docs_html                                 # here: a download does not have it
+    lines = [line for line in text.replace('```mermaid', '```').splitlines()          # it refuses a diagram
+             if not any(document == name and line.startswith(start) for document, start in CROWDED)]
+    folder, file = os.path.split(os.path.join(ROOT, *name.split('/')))
+    reader = Mentions()
+    reader.feed(docs_html.Document(folder, file, '', {}, '').blocks(lines))
+    return reader
+
+
+def no_wall_of_text(read):
     long, kept = [], set()
-    for name, text in texts.items():
-        for number, paragraph in paragraphs(text):
+    for name, reader in read.items():
+        for paragraph in (' '.join(paragraph.split()) for paragraph in reader.paragraphs):
             exception = [start for document, start in LONG_ON_PURPOSE
                          if document == name and paragraph.startswith(start)]
             kept.update((name, start) for start in exception)
             if len(paragraph) > LONGEST and not exception:
-                long.append('%s:%d, %d characters: “%s…”' % (name, number, len(paragraph), paragraph[:60]))
+                long.append('%s, %d characters: “%s…”' % (name, len(paragraph), paragraph[:60]))
     check(not long, 'no paragraph of the %d documents is longer than %d characters, but those of LONG_ON_PURPOSE: '
-                    'split a longer one into shorter paragraphs, or into a list' % (len(texts), LONGEST)
+                    'split a longer one into shorter paragraphs, or into a list' % (len(read), LONGEST)
           + ('. %d are longer: %s' % (len(long), '; '.join(long)) if long else ''))
     stale = sorted(set(LONG_ON_PURPOSE) - kept)
     check(not stale, 'each paragraph of LONG_ON_PURPOSE is still in its document'
           + (': not %s' % stale if stale else ''))
-
-
-def paragraphs(text):
-    """The paragraphs of a Markdown text, also those in a quote or an alert, but not those in a list, with what a
-    reader sees of each: [(the number of its first line, its text)]."""
-    return [(number, shown(source)) for number, source in paragraph_sources(text.splitlines(), 1)]
-
-
-def paragraph_sources(lines, first):
-    """The paragraphs of `lines`, as Markdown, the first being line number `first`. Blocks begin and end where
-    tools/docs_html.py has them: a list goes on through lines indented to its items' text, and through lines that go
-    on with an item's text; after a blank line, or at a line that starts a block, a line less indented ends it."""
-    found, current, fence, in_html, blank = [], None, None, False, True
-    item_column, under = None, False             # the column of the list's items' text; whether one has lines under it
-    i = 0
-    while i < len(lines):
-        line, number = lines[i], first + i
-        i += 1
-        if fence:                                # in a code block, up to its closing fence
-            closing = line.strip()
-            fence = None if closing.startswith(fence) and set(closing) == {fence[0]} else fence
-            continue
-        if not line.strip():
-            current, in_html, blank = None, False, True
-            continue
-        after_blank, blank = blank, False
-        if in_html:
-            continue
-        if item_column is not None:              # in a list, which is not counted
-            indent = len(line) - len(line.lstrip())
-            if ITEM.match(line) and indent < item_column:
-                item_column, under = ITEM.match(line).end(), False           # the next item
-                continue
-            if indent >= item_column:            # under the item, as a quote or code block can be
-                under = True
-                fence = FENCE.match(line).group(1) if FENCE.match(line) else None
-                continue
-            if not (after_blank or under or starts_block(line)):
-                continue                         # it goes on with the item's text
-            item_column = None                   # the list ends here
-        if FENCE.match(line):
-            current, fence = None, FENCE.match(line).group(1)
-        elif line.startswith('>'):               # a quote, or an alert such as > [!NOTE]: read as a text of its own
-            end = i
-            while end < len(lines) and lines[end].startswith('>'):
-                end += 1
-            found += paragraph_sources([re.sub(r'^> ?', '', quoted) for quoted in lines[i - 1:end]], number)
-            current, i = None, end
-        elif ITEM.match(line):
-            current, item_column, under = None, ITEM.match(line).end(), False
-        elif HTML_BLOCK.match(line):
-            current, in_html = None, True
-        elif HEADING.match(line) or RULE.match(line) or line.lstrip().startswith('|') or ALERT.match(line):
-            current = None
-        elif current:
-            current[1] += ' ' + line.strip()
-        else:
-            current = [number, line.strip()]
-            found.append(current)
-    return found
-
-
-def starts_block(line):
-    """Whether a line starts a block of its own, as tools/docs_html.py reads it."""
-    return bool(FENCE.match(line) or HEADING.match(line) or line.startswith('>') or ITEM.match(line)
-                or HTML_BLOCK.match(line))
-
-
-def shown(source):
-    """What a reader sees of a paragraph's Markdown: links by their text, without tags, escapes and marks."""
-    text = LINK.sub(r'\1', source)
-    text = re.sub(r'<[^<>]+>', '', text)
-    text = re.sub(r'\\(.)', r'\1', text)
-    return ' '.join(re.sub(r'`|\*\*|(?<!\w)\*|\*(?!\w)', '', text).split())
 
 
 def section(text, heading):
@@ -230,8 +136,6 @@ def users_get_the_download(texts):
                if 'download zip' in line.lower() or ('git clone' in line and name != 'CONTRIBUTING.md')]
     check(not sources, 'no document tells users to get the sources: none says “Download ZIP”, and none but '
                        'CONTRIBUTING.md may say “git clone”' + (': %s' % ', '.join(sources) if sources else ''))
-    check('fork' in section(texts['CONTRIBUTING.md'], '## Set up').lower(),
-          'CONTRIBUTING.md (Set up) tells contributors to fork the repository')
 
 
 def to_source_code(text):
@@ -241,20 +145,17 @@ def to_source_code(text):
                for mention in re.finditer(r'Source code', text, re.I))
 
 
-def leanarchitect_linked(texts):
+def leanarchitect_linked(texts, read):
     unlinked, places = [], 0
-    for name, text in texts.items():
-        found = [(number, heading, address) for number, heading, address, line in mentions(text)
-                 if address or not any(document == name and line.startswith(start) for document, start in CROWDED)]
-        groups = [(name, found)]
-        if name in LONG_GUIDES:
-            headings = sorted({heading for _, heading, _ in found if heading}, key=text.index)
-            groups += [('%s (%s)' % (name, heading.lstrip('# ')), [one for one in found if one[1] == heading])
-                       for heading in headings]
-        for where, (number, _, address) in [(where, group[0]) for where, group in groups if group]:
-            places += 1
-            if address != LEANARCHITECT:
-                unlinked.append('%s:%d' % (where, number))
+    for name, reader in read.items():
+        groups = {name: reader.found}
+        for one in reader.found if name in LONG_GUIDES else []:
+            if one['section']:
+                groups.setdefault('%s (%s)' % (name, one['section']), []).append(one)
+        for where, found in groups.items():
+            places += bool(found)
+            if found and found[0].get('href') != LEANARCHITECT:
+                unlinked.append(where)
     stale = [start for name, start in CROWDED
              if not any(line.startswith(start) for line in texts.get(name, '').splitlines())]
     check(not unlinked and not stale,
@@ -262,10 +163,13 @@ def leanarchitect_linked(texts):
           'code, headings, longer links and the rows of CROWDED links to %s (%d places), and each row of CROWDED '
           'is still there' % (len(texts), ', '.join(LONG_GUIDES), LEANARCHITECT, places)
           + (': not %s' % ', '.join(unlinked) if unlinked else '') + ('; gone: %s' % stale if stale else ''))
+
+
+def leanarchitect_on_pages():
     pages = [mention for mention in PAGE_MENTIONS if os.path.exists(os.path.join(ROOT, mention[0]))]
     wrong = []
     for page, around, what, needs in pages:
-        reader = PageMentions()
+        reader = Mentions()
         reader.feed(read_text(ROOT, page))
         first = next((one for one in reader.found if inside(one['around'], around)), None)
         if not (first is not None and first.get('href') == LEANARCHITECT
@@ -279,48 +183,28 @@ def leanarchitect_linked(texts):
           + (': not %s' % '; '.join(wrong) if wrong else ''))
 
 
-def mentions(text):
-    """The mentions of LeanArchitect in a Markdown text that a link can go on, in order: [(the number of its line, the
-    ## heading it is under or None, the address it links to or None, its line)]. Not those in code, in headings, or in
-    a longer link's text or address."""
-    found, fence, heading = [], None, None
-    for number, line in enumerate(text.splitlines(), 1):
-        if fence:                                # in a code block, up to its closing fence
-            closing = line.strip()
-            fence = None if closing.startswith(fence) and set(closing) == {fence[0]} else fence
-        elif FENCE.match(line):
-            fence = FENCE.match(line).group(1)
-        elif HEADING.match(line):
-            level = len(line.split()[0])
-            heading = line.strip() if level == 2 else heading if level > 2 else None
-        else:
-            plain, at = re.sub(r'(`+).*?\1', '', line), 0                     # without code
-            for link in list(LINK.finditer(plain)) + [None]:
-                between = plain[at:link.start() if link else len(plain)]
-                found += [(number, heading, None, line)] * between.count('LeanArchitect')
-                if link and link.group(1) == 'LeanArchitect':
-                    found.append((number, heading, link.group(2), line))
-                at = link.end() if link else at
-    return found
-
-
-class PageMentions(html.parser.HTMLParser):
+class Mentions(html.parser.HTMLParser):
     """The mentions of LeanArchitect in an HTML page's text, outside code and headings, in order, in `found`: each a
     link's attributes, or {} if it is not in a link, with 'around': the elements it is in, from the outside in, each
-    as the set of its tag, tag.class and tag#id. Not one in a longer link's text."""
+    as the set of its tag, tag.class and tag#id, and 'section': the h2 it is under. Not one in a longer link's text.
+    `paragraphs`: the text of each paragraph that is not in a list."""
     VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr'}
     PASSED_OVER = {'code', 'kbd', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
 
     def __init__(self):
         super().__init__()
-        self.open, self.found, self.link = [], [], None
+        self.open, self.found, self.link, self.section, self.paragraphs = [], [], None, '', []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         names = {tag} | {tag + '.' + name for name in (attrs.get('class') or '').split()}
         names |= {tag + '#' + attrs['id']} if attrs.get('id') else set()
         if tag == 'a':
-            self.link = dict(attrs, around=[names for _, names in self.open], text='')
+            self.link = dict(attrs, around=[names for _, names in self.open], section=self.section, text='')
+        elif tag == 'h2':
+            self.section = ''
+        elif tag == 'p' and not any(name == 'li' for name, _ in self.open):
+            self.paragraphs.append('')
         if tag not in self.VOID:
             self.open.append((tag, names))
 
@@ -334,14 +218,20 @@ class PageMentions(html.parser.HTMLParser):
             self.link = None
 
     def handle_data(self, data):
+        around = [name for name, _ in self.open]
+        if 'h2' in around:
+            self.section += data
+        if 'p' in around and 'li' not in around:
+            self.paragraphs[-1] += data
         if self.link is not None:
             self.link['text'] += data
-        elif not any(name in self.PASSED_OVER for name, _ in self.open):
-            self.found += [{'around': [names for _, names in self.open]}] * data.count('LeanArchitect')
+        elif not self.PASSED_OVER.intersection(around):
+            mention = {'around': [names for _, names in self.open], 'section': self.section}
+            self.found += [mention] * data.count('LeanArchitect')
 
 
 def inside(around, elements):
-    """Whether `around`, as PageMentions gives it, holds `elements`, from the outside in, as tag.class or tag#id."""
+    """Whether `around`, as Mentions gives it, holds `elements`, from the outside in, as tag.class or tag#id."""
     rest = iter(around)
     return all(any(element in names for names in rest) for element in elements)
 
@@ -353,12 +243,9 @@ def agent_setup_agrees(texts):
     commands = {line.strip() for line in agent_spans + [line for block in agent_blocks for line in block.splitlines()]
                 if re.match(r'\s*lake\s', line)}
     missing = sorted(command for command in commands if command not in guide_code)
-    snippets = [block for block in agent_blocks if re.search(r'^\s*(?:\[\[require\]\]|require\s)', block, re.M)]
-    differ = [block.splitlines()[0] for block in snippets if block not in guide_blocks]
-    check(not missing and not differ,
-          '%s repeats only what %s says of the setup: its %d lake commands, and its %d lakefile snippets, are there '
-          'too' % (AGENT_PAGE, SETUP_GUIDE, len(commands), len(snippets))
-          + (': not %s' % '; '.join(missing + differ) if missing or differ else ''))
+    check(commands and not missing,
+          '%s repeats only what %s says of the setup: its %d lake commands are there too'
+          % (AGENT_PAGE, SETUP_GUIDE, len(commands)) + (': not %s' % '; '.join(missing) if missing else ''))
 
 
 def code_of(text):

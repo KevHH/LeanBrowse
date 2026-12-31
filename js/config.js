@@ -51,7 +51,7 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
   };
 
   const CHOICES = {
-    'view.start': ['map', 'focus', 'read'],
+    'view.start': ['map', 'focus', 'read', 'check'],
     'view.detail': ['main', 'all', 'supporting'],
     'view.colorBy': ['chapter', 'section', 'kind', 'progress'],
     'view.palette': ['classic', 'vivid', 'distinct', 'grey'],
@@ -157,8 +157,10 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
   const folderOf = path => path.slice(0, path.lastIndexOf('/') + 1);
 
   /**
-   * What to read from a project folder: `skip` holds the names of folders not to enter, and want(path) says
-   * whether a file is used.
+   * What to read from a project folder: isSkipped(path) says whether a folder on the way to a file, or the file itself,
+   * has a name that is not entered, and want(path) whether a file is used. Whatever the settings say, .git and .lake are
+   * not entered, whose build is read apart, in any case: macOS and Windows take .LAKE for .lake, and macOS a k written
+   * as the sign of the kelvin too, which toLowerCase() makes a k. As in tools/cache.py (ALWAYS_SKIP).
    */
   function reader(config) {
     const { content, web, supporting } = config.paths;
@@ -169,8 +171,9 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
     const isTex = path => path.endsWith('.tex') &&
       texFolders.some(folder => (folder ? path.startsWith(folder) : !path.includes('/')));
     const isLake = path => /(^|\/)(lakefile\.(toml|lean)|lake-manifest\.json)$/.test(path);
+    const skip = new Set(config.skipFolders);
     return {
-      skip: new Set([...config.skipFolders, '.git', '.lake']),     // whatever the settings say: the build is read apart
+      isSkipped: path => path.split('/').some(part => skip.has(part) || /^\.(git|lake)$/.test(part.toLowerCase())),
       want: path => path.endsWith('.lean') || named.has(path) || isTex(path) || isLake(path),
     };
   }
@@ -191,6 +194,7 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
   // each result that LeanArchitect's `lake build :blueprint` writes, A/B.artifacts/<label>.tex, and
   // A/B.tex.trace, Lake's note of the build of A.B that they were written from. Of a trace, only its
   // fingerprints are kept: see withTraceHashes().
+  // A/B.tex there lists the results of A.B: see withoutLeftovers().
   const BUILD = '.lake/build/lib/lean/';
   const COMPILED = '.lake/build/blueprint/module/';
   const BUILD_FOLDERS = [BUILD, COMPILED];
@@ -199,8 +203,8 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
   function isBuildFile(path, root) {
     if (path.startsWith(root + BUILD)) return /\.(ilean|trace)$/.test(path);
     if (!path.startsWith(root + COMPILED)) return false;
-    const isTrace = path.endsWith('.tex.trace') && !path.includes('.artifacts/');
-    return /\.artifacts\/.+\.tex$/.test(path) || isTrace;
+    if (path.includes('.artifacts/')) return /\.artifacts\/.+\.tex$/.test(path);
+    return /\.tex(\.trace)?$/.test(path);
   }
 
   // Lake's traces also hold its log: a few kB, rarely 200 kB. One over TRACE_LIMIT is read as empty, as if it were
@@ -217,6 +221,7 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
   const LIMITS = {
     ENTRY_LIMIT: 200000,          // files and folders looked at, outside the skipped folders or in .lake's build
     DEPTH_LIMIT: 64,              // folders inside one another, counted from the project's top folder
+    LEAN_LIMIT: 20000,            // Lean files that are read: working out what each may see takes memory
     FILE_LIMIT: 32 * 1000000,     // bytes in one file that is read
     TOTAL_LIMIT: 256 * 1000000,   // bytes in all the files that are read
   };
@@ -233,7 +238,7 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
    *   take(path, size)   it is about to be read
    */
   function readingBudget(name) {
-    let entries = 0, bytes = 0;
+    let entries = 0, leanFiles = 0, bytes = 0;
     const stop = (rule, limit, why) => {
       throw new TooLarge(`“${name}” was not opened: LeanBrowse ${rule} (${limit} in js/config.js), ${why}.`);
     };
@@ -265,9 +270,76 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
       take(path, size) {
         budget.check(path, size);
         bytes += size;
+        if (path.endsWith('.lean')) leanFiles += 1;
+        if (leanFiles > LIMITS.LEAN_LIMIT) {
+          stop(`reads no more than ${LIMITS.LEAN_LIMIT.toLocaleString('en')} Lean files from one project`, 'LEAN_LIMIT',
+            `and this folder holds more. Folders that can be left out can be named in “skipFolders” in its ${PROJECT_FILE}`);
+        }
       },
     };
     return budget;
+  }
+
+  const MISSING = '% missing: ';
+
+  /**
+   * The files, without those that LeanArchitect left in the compiled blueprint from an earlier run. It writes the
+   * file of each result anew, but deletes none: when a label changes, a result moves to another module, or a Lean file
+   * is renamed or deleted, the old file stays. So what lies there for a module without a Lean file is left out.
+   * A/B.tex lists the results of A.B, as `\newleannode{label}{…`, so a file of A/B.artifacts/ that it does
+   * not list is left out too. Upper and lower case count as the same only if the listed file is missing: macOS and
+   * Windows write into the old file of a label that changed only in case, and keep its name. Of A/B.tex
+   * itself, which holds paths of the disk it was written on, only the labels are kept whose file is missing, each as a
+   * line `% missing: label`; if there is none, it goes. tools/cache.py does the same.
+   */
+  function withoutLeftovers(files, root) {
+    const folder = root + COMPILED;
+    const folded = text => text.normalize().toLowerCase();
+    const sources = new Set(files.filter(({ path }) => path.startsWith(root) && path.endsWith('.lean'))
+      .map(({ path }) => folded(path.slice(root.length, -'.lean'.length))));
+    /** Of a file in the compiled blueprint: ['A/B', the label of its result, or null]. */
+    const placeOf = path => {
+      const place = path.slice(folder.length).normalize(), at = place.indexOf('.artifacts/');
+      if (at < 0) return [place.replace(/\.tex(\.trace)?$/, ''), null];
+      return [place.slice(0, at), place.slice(at + '.artifacts/'.length, -'.tex'.length)];
+    };
+    const isList = ({ path }) => path.startsWith(folder) && path.endsWith('.tex') && placeOf(path)[1] === null;
+    const inFolder = files.filter(({ path }) => path.startsWith(folder)).map(({ path }) => placeOf(path));
+    const filesOf = new Map();                   // 'A/B' → the labels that have a file
+    for (const [module, label] of inFolder) {
+      if (!filesOf.has(module)) filesOf.set(module, new Set());
+      if (label !== null) filesOf.get(module).add(label);
+    }
+    const listed = new Map();                    // 'A/B' → the labels of its results, and in lower case those without a file
+    for (const { path, text } of files.filter(isList)) {
+      if (!text.includes('\\newleanmodule{')) continue;         // not as LeanArchitect writes it
+      const [module] = placeOf(path);
+      const labels = new Set([...text.matchAll(/(?:^|\n)\\newleannode\{(.+?)\}\{\\input\{/g)]
+        .map(([, label]) => label.normalize()));
+      const missing = [...labels].filter(label => !filesOf.get(module).has(label));
+      const others = new Map();                  // each other file can be that of one label, in another case
+      for (const label of filesOf.get(module)) {
+        if (!labels.has(label)) others.set(folded(label), (others.get(folded(label)) || 0) + 1);
+      }
+      const lost = missing.filter(label => {
+        const left = others.get(folded(label)) || 0;
+        others.set(folded(label), left - 1);
+        return left <= 0;
+      });
+      listed.set(module, { labels, missing: new Set(missing.map(folded)), lost });
+    }
+    const isLeftover = ({ path }) => {
+      if (!path.startsWith(folder)) return false;
+      const [module, label] = placeOf(path);
+      if (!sources.has(folded(module))) return true;
+      const list = label === null ? null : listed.get(module);
+      return !!list && !list.labels.has(label) && !list.missing.has(folded(label));
+    };
+    return files.filter(file => !isLeftover(file)).flatMap(file => {
+      if (!isList(file)) return [file];
+      const { lost } = listed.get(placeOf(file.path)[0]) || { lost: [] };
+      return lost.length ? [{ ...file, text: lost.map(label => MISSING + label).join('\n') }] : [];
+    });
   }
 
   /**
@@ -320,10 +392,14 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
   // expressions as in tools/cache.py, with the same meaning there: only JSON's own spaces, and \\ followed by
   // anything.
   const TRACE_INPUT = /\[[ \t\n\r]*"((?:[^"\\]|\\[\s\S])*)"[ \t\n\r]*,[ \t\n\r]*"([0-9a-f]{16})"[ \t\n\r]*\]/g;
+  // The form of a trace, which it names since Lean 4.25: one in a form unknown here counts as missing.
+  const TRACE_SCHEMA = /"schemaVersion"[ \t\n\r]*:[ \t\n\r]*"([^"]*)"/, KNOWN_SCHEMA = '2025-09-10';
   const DEP_HASH = /"depHash"[ \t\n\r]*:[ \t\n\r]*"([0-9a-f]{16})"/;
 
   /** The fingerprints in the text of a trace at `path`, as withTraceHashes() keeps them, or ''. */
   function traceHashes(text, path, root) {
+    const schema = TRACE_SCHEMA.exec(text);
+    if (schema && schema[1] !== KNOWN_SCHEMA) return '';
     const isBuild = path.startsWith(root + BUILD);
     const module = isBuild
       ? path.slice((root + BUILD).length, -'.trace'.length)
@@ -357,7 +433,8 @@ if (typeof module === 'object' && module.exports) globalThis.window = globalThis
 
   window.LeanBrowseConfig = {
     DEFAULTS, CHOICES, PROJECT_FILE, REPO_FILE, folderOf,
-    BUILD, COMPILED, BUILD_FOLDERS, TRACE_LIMIT, isBuildFile, isTooLarge, withRelativePlaces, withTraceHashes,
+    BUILD, COMPILED, BUILD_FOLDERS, TRACE_LIMIT, isBuildFile, isTooLarge,
+    withoutLeftovers, MISSING, withRelativePlaces, withTraceHashes,
     LIMITS, TooLarge, readingBudget, resolve, reader, lakeRoot, docsIndex,
   };
 })();

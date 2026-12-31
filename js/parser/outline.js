@@ -111,23 +111,14 @@
 
   /**
    * Put the results tagged in a module into `group`, with the module's blueprint_comment prose among them in
-   * the order of the file. A result tagged by an `attribute` command in another file stands where that command is;
-   * one tagged in its own file, at its declaration.
+   * the order of the file. A result tagged by an `attribute` command stands where that command is.
    */
   function placeModule(outline, group, module) {
     const { fileOf, taggedIn, results: { declarationOf } } = outline;
     group.module = module;
-    group.nodes = take(outline, taggedIn.get(module));
     const notes = fileOf.has(module) ? fileOf.get(module).notes : [];
-    if (!notes.length) {
-      group.body.push({ type: 'nodes', group: group.id });
-      return;
-    }
-    const offsetOf = result => {
-      const declaration = declarationOf[result];
-      return (declaration.module === module ? declaration : declaration.taggedBy).offset;
-    };
-    group.nodes.sort((a, b) => offsetOf(a) - offsetOf(b));
+    const offsetOf = result => (declarationOf[result].taggedBy || declarationOf[result]).offset;
+    group.nodes = take(outline, taggedIn.get(module)).sort((a, b) => offsetOf(a) - offsetOf(b));
     const items = group.nodes.map(result => ({ offset: offsetOf(result), result })).concat(notes);
     items.sort((a, b) => a.offset - b.offset);
     for (const { text, result } of items) {

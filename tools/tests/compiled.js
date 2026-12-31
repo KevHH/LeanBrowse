@@ -5,10 +5,10 @@
 
 /**
  * tools/fixtures/compiled: the example (examples/first-project) with no colons in its labels, as in def-nat-add,
- * and a second file, Example/Extra.lean, of cases for the compiled blueprint (its README.txt lists them); with the
- * files that `lake build :blueprint` wrote, and Lake's traces. A checkout gives files any times, so they are set
- * here: the compiled blueprint is newer than the code. With `withCompiled` false, all of .lake/ is left out: the
- * compiled blueprint and Lake's traces.
+ * succ_add neither private nor labelled, and a second file, Example/Extra.lean, of cases for the compiled blueprint
+ * (its README.txt lists them); with the files that `lake build :blueprint` wrote, and Lake's traces. A checkout
+ * gives files any times, so they are set here: the compiled blueprint is newer than the code. With `withCompiled`
+ * false, all of .lake/ is left out: the compiled blueprint and Lake's traces.
  */
 function compiledFixture(withCompiled = true) {
   const { files } = FIX('compiled');
@@ -53,7 +53,8 @@ test('the compiled blueprint is read with the project: the file of each result, 
     build + 'blueprint/module/A/B.tex.trace', build + 'lib/lean/A/B.trace', build + 'blueprint/library/A.tex.trace',
     build + 'blueprint/module/A/B.artifacts/x.tex.trace', build + 'lib/lean/A/B.olean', build + 'ir/A/B.trace'];
   assert.deepEqual(paths2.map(path => C.isBuildFile(path, 'lean/')),
-    [true, false, false, true, false, true, true, false, false, false, false]);
+    [true, true, false, true, false, true, true, false, false, false, false],
+    'A/B.tex is read too, for its list of results (withoutLeftovers), and not kept');
 });
 
 test('the compiled blueprint adds the links Lean found, and marks those found in the code that Lean lacks', () => {
@@ -90,6 +91,8 @@ test('a result is not finished if its text says so, or if the compiled blueprint
   assert.deepEqual(unfinished(text), ['lem-through-helper', 'lem-admit', 'lem-sorry-using']);
   assert.deepEqual(unfinished(p), ['lem-through-helper', 'lem-admit', 'lem-sorry-using', 'lem-unfinished-instance'],
     'Lean also sees the unfinished instance that it finds by itself');
+  const isProved = project => project.nodes.find(n => n.id === 'lem-unfinished-instance').isProved;
+  assert.deepEqual([isProved(text), isProved(p)], [true, false], 'so it is to be checked');
   assert.deepEqual(p.nodes.find(n => n.id === 'lem-through-helper').unfinishedBy, ['MyNat.helper_unfinished']);
   // with `proofUses := [-sorryAx]`, LeanArchitect writes \leanok over a sorry
   const files = compiledFixture();
@@ -109,7 +112,7 @@ test('without Lake’s traces, a compiled blueprint with a file older than some 
     files.find(file => file.path === newer).mtime = 3000;
     const p = P.parseProject(files);
     assert.equal(p.stats.compiledBlueprint, 'stale', newer);
-    assert.deepEqual(p.stats.compiledStale, { modules: ['Example.Extra', 'Example.MyNat'], byDates: true });
+    assert.deepEqual(p.stats.compiledStale, { modules: ['Example.Extra', 'Example.MyNat'], byDates: true, isIncomplete: false });
     assert.deepEqual(p.edges, text.edges);
     assert.deepEqual(p.nodes.map(n => n.hasSorry), text.nodes.map(n => n.hasSorry));
   }
@@ -142,7 +145,7 @@ test('with Lake’s traces, a module’s compiled files are used while it and th
   const noTrace = edited('Example.lean', text => text)
     .filter(file => file.path !== '.lake/build/blueprint/module/Example/Extra.tex.trace');
   const { compiledBlueprint, compiledStale } = P.parseProject(noTrace).stats;
-  assert.deepEqual([compiledBlueprint, compiledStale], ['partial', { modules: ['Example.Extra'], byDates: true }]);
+  assert.deepEqual([compiledBlueprint, compiledStale], ['partial', { modules: ['Example.Extra'], byDates: true, isIncomplete: false }]);
 });
 
 test('a module whose compiled files are out of date loses Lean’s links and its word on finished; the others keep them', () => {
@@ -151,6 +154,55 @@ test('a module whose compiled files are out of date loses Lean’s links and its
   assert.equal(flagsOf(p, 'lem-uses-instance', 'inst-zero'), undefined, 'in Example/Extra.lean: from the text alone');
   assert.equal(p.nodes.find(n => n.id === 'lem-unfinished-instance').hasSorry, false, 'only Lean saw why');
   assert.equal(flagsOf(p, 'MyNat.add_comm', 'MyNat.zero_add'), F.PROOF | F.CITED | F.BUILD, 'in Example/MyNat.lean');
+});
+
+test('a module with a result’s compiled file missing is not used, and said to be incomplete: its links and sorries could be missing', () => {
+  const F = P.FLAGS, folder = '.lake/build/blueprint/module/Example/Extra';
+  const text = P.parseProject(compiledFixture(false));
+  for (const lost of ['lem-uses-instance', 'lem-unfinished-instance']) {
+    const files = compiledFixture().filter(file => file.path !== `${folder}.artifacts/${lost}.tex`);
+    const p = P.parseProject([...files, lean(folder + '.tex', '% missing: ' + lost)]);
+    assert.deepEqual([p.stats.compiledBlueprint, p.stats.compiledStale],
+      ['partial', { modules: ['Example.Extra'], byDates: false, isIncomplete: true }], lost);
+    assert.equal(flagsOf(p, 'lem-through-tagged', 'lem-admit'), flagsOf(text, 'lem-through-tagged', 'lem-admit'),
+      'from the text');
+    assert.equal(p.nodes.find(n => n.id === 'lem-unfinished-instance').hasSorry, false,
+      'nor its word on unfinished results');
+    assert.equal(flagsOf(p, 'MyNat.add_comm', 'MyNat.zero_add'), F.PROOF | F.CITED | F.BUILD, 'in Example/MyNat.lean, whole');
+  }
+  // a file cut short counts as missing: with nothing in it, before the \end of its statement, or before that of its proof
+  for (const end of [0, 'in{', '{theorem}', '}', '\\end{theorem}', '\\end{proof}']) {
+    const cut = compiledFixture().map(file => (file.path === folder + '.artifacts/lem-unfinished-instance.tex'
+      ? { ...file, text: file.text.slice(0, end && file.text.indexOf(end)) } : file));
+    assert.deepEqual(P.parseProject(cut).stats.compiledStale,
+      { modules: ['Example.Extra'], byDates: false, isIncomplete: true }, 'cut before ' + (end || 'its first line'));
+  }
+  const none = compiledFixture().filter(file => !file.path.includes('.artifacts/'));
+  assert.equal(P.parseProject([...none, lean(folder + '.tex', '% missing: a')]).stats.compiledBlueprint, 'stale', 'not one file left');
+  const odd = P.parseProject(compiledFixture().map(file => (file.path.endsWith('/lem-admit.tex')
+    ? { ...file, text: '% missing: x\n' + file.text } : file)));
+  assert.equal(odd.stats.compiledStale.isIncomplete, false, 'only a list of results can say so');
+});
+
+test('a file with results that has no part in the compiled blueprint is named, whether it holds them or tags them', () => {
+  const read = (path, text) => {
+    const { compiledBlueprint, compiledStale, uncompiled } = P.parseProject([...compiledFixture(), lean(path, text)]).stats;
+    return [compiledBlueprint, compiledStale.modules, uncompiled];
+  };
+  const tag = '@[blueprint "new"]\ntheorem new : True := trivial\n';
+  assert.deepEqual(read('Example/New.lean', tag), ['partial', [], ['Example/New.lean']]);
+  assert.deepEqual(read('Example/New.lean', 'import Architect\n@[blueprint "new"] instance : Inhabited Nat := ⟨0⟩\n'),
+    ['partial', [], ['Example/New.lean']], 'an instance without a name');
+  assert.deepEqual(read('Example/New.lean', 'theorem new : True := trivial\nattribute [blueprint] new\n'),
+    ['partial', [], ['Example/New.lean']]);
+  assert.deepEqual(read('Example/Tags.lean', 'import Example.MyNat\nattribute [blueprint] MyNat.helper_unfinished Nat.le_refl\n'),
+    ['partial', [], ['Example/Tags.lean']], 'the command’s file, not that of the declaration');
+  assert.deepEqual(read('Example/New.lean', tag.replace('new', 'lem-admit')), ['partial', [], ['Example/New.lean']],
+    'a label that another file has too');
+  assert.deepEqual(read('Example/Plain.lean', 'import Example.MyNat\ntheorem plain : True := trivial\n'), ['used', [], []],
+    'a file without results needs no part');
+  assert.deepEqual(P.parseProject([...compiledFixture(false), lean('Example/New.lean', tag)]).stats.uncompiled, [],
+    'without a compiled blueprint, the page says that instead');
 });
 
 test('compiled files that give no result are no evidence: when the others are out of date, none of it is used', () => {
@@ -174,7 +226,6 @@ test('the compiled blueprint: a title on two lines, a label in two modules, file
     artifact('B', 'c', '\\begin{theorem}\n\\uses{a}\n\\label{c}\n\\lean{c,c2}\n\\leanok\nc\n\\end{theorem}\n\\begin{proof}\n\\end{proof}\n'),
     artifact('A', 'b', '\\begin{theorem}\n\\label{b}\n\\lean{b}\n\\leanok\n\\uses{c}\n\\label{a}\nb\n\\end{theorem}\n'),
     artifact('A', 'junk', HOSTILE + '\n\\uses{a}\n\\leanok\n'),
-    artifact('A', 'empty', ''),
     { path: '.lake/build/blueprint/module/A.tex', text: '\\begin{theorem}\n\\uses{c}\n\\label{b}\n\\end{theorem}\n' },
   ];
   const p = P.parseProject(files);
@@ -183,7 +234,7 @@ test('the compiled blueprint: a title on two lines, a label in two modules, file
     [['a', 'b', F.STATEMENT | F.BUILD], ['a', 'c', F.PROOF | F.BUILD], ['c', 'a', F.STATEMENT | F.BUILD]],
     'what the files of both modules say about c counts; a \\uses in the text is the author’s; a module’s own file ' +
     'and odd files are passed over');
-  assert.deepEqual(p.nodes.map(n => [n.id, n.hasSorry]), [['a', false], ['b', false], ['c', true]],
+  assert.deepEqual(p.nodes.map(n => [n.id, n.hasSorry, n.isProved]), [['a', false, true], ['b', false, true], ['c', true, false]],
     'c is finished only if all its files say so');
 });
 

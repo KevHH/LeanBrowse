@@ -57,7 +57,7 @@
   function chooseSetting(button) {
     saveChoice({ [settingOf(button)]: button.dataset.v });
     applyTheme();
-    if (state.project) repaint();
+    if (state.project && settingOf(button) !== 'theme') repaint();       // for that, the stylesheet is enough
   }
 
   /** Forget everything that was clicked: back to the settings files. */
@@ -83,11 +83,9 @@
   /** Redraw everything that shows a colour. */
   function repaint() {
     chooseColours();
-    app.renderOutline();
-    app.markOutline();
     app.renderDetails();
     app.mapView.recolour();
-    app.recolourRead();
+    app.recolour();
     if (state.view === 'focus') app.renderFocus();
   }
 
@@ -99,9 +97,8 @@
       'unless a main = no hint says otherwise; and any result with main = yes. ' +
       'Private and supporting results stay hidden.'],
     ['All results', 'Also every other result: definitions, lemmas, structures, instances and the rest. ' +
-      'Private and supporting results stay hidden.'],
-    ['+ Supporting', 'Also the supporting details: private results, ' +
-      'and results marked as supporting.'],
+      'Supporting details stay hidden.'],
+    ['+ Supporting', 'Also the results marked as supporting details.'],
   ];
 
   function chooseLevel(level) {
@@ -217,7 +214,7 @@
 
   const KIND_HELP = {
     definition: 'Introduces an object or a property. Nothing to prove.',
-    lemma: 'A stepping stone used by later results.',
+    lemma: 'An auxiliary result used by later results.',
     theorem: 'A main result.',
     proposition: 'A result of independent interest.',
     corollary: 'Follows quickly from a theorem.',

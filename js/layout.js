@@ -30,15 +30,6 @@
 (function () {
   'use strict';
   const LB = window.LBLayout = window.LBLayout || {};
-  const STEPS = {
-    components: 'pack', pack: 'pack', breakCycles: 'cycles', assignLayers: 'layers', splitLong: 'layers',
-    order: 'order', place: 'place', route: 'route',
-  };
-  for (const [step, file] of Object.entries(STEPS)) {
-    if (typeof LB[step] !== 'function') {
-      throw new Error('js/layout.js needs js/layout/' + file + '.js to be loaded before it');
-    }
-  }
 
   const spacing = dense => ({
     layer: dense ? 38 : 56,      // between two layers

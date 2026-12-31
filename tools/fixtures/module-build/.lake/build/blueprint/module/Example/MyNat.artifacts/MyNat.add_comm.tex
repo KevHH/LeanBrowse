@@ -1,0 +1,13 @@
+\begin{theorem}[Addition is commutative]
+\uses{def-nat-add,MyNat}
+\label{MyNat.add_comm}
+\lean{MyNat.add_comm}
+% at /path/to/module-build/Example/MyNat.lean:58.0-65.41
+\leanok
+For any natural numbers $a, b$, $a + b = b + a$.
+\end{theorem}
+\begin{proof}
+\uses{_private.Example.MyNat.0.MyNat.add_zero_eq,_private.Example.MyNat.0.MyNat.zero_add,_private.Example.MyNat.0.MyNat.succ_add}
+\leanok
+Induction on $b$, using \cref{MyNat.zero_add} and \cref{MyNat.succ_add}.
+\end{proof}

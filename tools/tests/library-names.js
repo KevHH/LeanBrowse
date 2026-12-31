@@ -37,6 +37,38 @@ test('a file edited after its build is flagged, and positions that no longer mat
   assert.equal(p.lib.uses, 0, 'every recorded position now points at different text');
 });
 
+test('a build of Lean 4.37, whose .ilean files are of version 6, gives the same names as one of version 5', () => {
+  const from6 = built().filter(f => !f.path.startsWith('.lake/')).concat(FIX('core-build-v6').files
+    .filter(f => f.path.startsWith('.lake/')));
+  const versions = [built(), from6].map(files => JSON.parse(files.find(f => f.path.endsWith('Core/Basic.ilean')).text).version);
+  assert.deepEqual(versions, [5, 6]);
+  const [p5, p6] = [built(), from6].map(files => P.parseProject(files));
+  assert.ok(p6.libs.length === 10 && p6.lib.uses === 21 && !p6.lib.staleModules.length && !p6.warnings.length);
+  // the order of the libraries is that of the file, so names are compared as they show
+  for (const { id } of p5.nodes) assert.deepEqual(marksOf(p6, id), marksOf(p5, id), id);
+});
+
+test('a build in a form that is not known counts as none, a warning names its version, and an online index can be used', () => {
+  const lean = '@[blueprint]\ndef two : Nat := 2\n';
+  const key5 = '{"c":{"m":"Init.Prelude","n":"Nat"}}', key6 = [0, 'Init.Prelude', 'Nat'];
+  const uses = { usages: [[1, 10, 1, 13, 'two']] };
+  const extIndex = new Map([['Nat', { m: 'Init.Prelude', k: 'type', u: 'Nat' }]]);
+  const read = ilean => P.parseProject([{ path: 'M.lean', text: lean },
+    { path: '.lake/build/lib/lean/M.ilean', text: JSON.stringify(ilean) }], { extIndex, extIndexInfo: { indexDate: 'd' } });
+  for (const known of [{ references: { [key5]: uses } }, { version: 5, references: { [key5]: uses } },
+    { version: 6, references: [key6, uses] }, { version: 6, references: [[1, 'M', '_uniq.3'], uses, key6, uses, 7, null] }]) {
+    const p = read(known);
+    assert.deepEqual([p.lib.source, p.lib.uses, p.lib.unreadModules, p.warnings], ['build', 1, 0, []], show(known));
+  }
+  for (const [version, ilean] of [['7', { version: 7, references: [key6, uses] }], ['6', { version: 6, references: [key6] }],
+    ['6', { version: 6, references: { [key5]: uses } }], ['5', { version: 5, references: [key6, uses] }],
+    ['not given', { references: 'x' }], ['not given', { version: { a: HOSTILE } }]]) {
+    const p = read(ilean);
+    assert.deepEqual([p.lib.source, p.lib.builtModules, p.lib.unreadModules], ['index', 0, 1], show(ilean));
+    assert.ok(p.warnings.length === 1 && p.warnings[0].text.includes('.ilean version ' + version + ')'), show(p.warnings));
+  }
+});
+
 test('modification times decide only when the text gives too little to go on', () => {
   const lean = '/-- d -/\n@[blueprint]\ndef two : Nat := 2\n';
   const ilean = JSON.stringify({ version: '5', module: 'M', references: { '{"c":{"m":"Init.Prelude","n":"Nat"}}': { usages: [[2, 10, 2, 13, 'two']] } } });
@@ -176,6 +208,17 @@ end Nat
   const q = P.parseProject(files, { extIndex: index });
   assert.deepEqual([q.nodes[2].external.m, q.nodes[2].external.how, q.nodes[3].name], ['Mathlib.Order.Basic', 'index', 'Nat.lt_irrefl']);
   assert.deepEqual(uses(q, 'viaHelper'), ['Nat.lt_irrefl'], 'through an untagged helper');
+  assert.deepEqual([p, q].map(({ nodes }) => nodes.map(node => node.isProved)), [[true, true, false, false], [true, true, true, true]],
+    'the index says that a library declaration is a theorem; without it, nothing does');
+  const rooted = P.parseProject([lean('A.lean', `namespace X
+attribute [blueprint] _root_.Nat.lt_irrefl _root_.Lib.value
+attribute [blueprint] Lib.value
+attribute [blueprint "pair"] Nat.succ_le_of_lt Lib.other
+end X
+`)], { extIndex: new Map([...index, ...Object.entries({ 'X.Lib.value': 'theorem', 'Lib.value': 'def', 'Lib.other': 'def' })
+    .map(([name, k]) => [name, { m: 'M', k, u: null }])]) });
+  assert.deepEqual(rooted.nodes.map(node => [node.name, node.isProved, (node.parts || []).map(part => part.leanKind).join()]),
+    [['Nat.lt_irrefl', true, ''], ['Lib.value', false, ''], ['X.Lib.value', true, ''], ['Nat.succ_le_of_lt', false, 'def']], 'a name after _root_. is looked up as it is, in no namespace');
   assert.ok(flag(q, 'caller', 'ext:succ') & P.FLAGS.GUESS, 'an index match is still a match by name');
   // a build: its records say exactly which declaration each name is, on the attribute line and in callers
   const ilean = (text, name, mod, word, k) => { const lines = text.split('\n'); let at = null, seen = 0;
@@ -188,15 +231,36 @@ end Nat
   assert.deepEqual([r.nodes[3].name, r.nodes[3].external.m, r.nodes[3].external.how], ['Nat.lt_irrefl', 'Init.Prelude', 'build']);
   assert.deepEqual(uses(r, 'viaHelper'), ['Nat.lt_irrefl']);
   assert.equal(flag(r, 'viaHelper', 'Nat.lt_irrefl') & P.FLAGS.GUESS, 0, 'the build confirms the link');
+  const both = 'attribute [blueprint] X.Lib.value _root_.Lib.value\n', references = {};
+  for (const [name, start, end] of [['X.Lib.value', 22, 33], ['Lib.value', 34, 50]]) {
+    references[JSON.stringify({ c: { m: 'M', n: name } })] = { usages: [[0, start, 0, end]], definition: null };
+  }
+  const s = P.parseProject([lean('A.lean', both), lean('.lake/build/lib/lean/A.ilean', JSON.stringify({ version: 3, module: 'A', references }))]);
+  assert.deepEqual(names(s), ['X.Lib.value', 'Lib.value'], 'after _root_., only the whole name is meant');
 });
 
 test('the build notice counts the files that declare results, even when they are tagged elsewhere', () => {
   const p = P.parseProject([
     lean('Lib/Defs.lean', 'theorem base : True := trivial\n'),
-    lean('Lib/Blueprint.lean', 'import Lib.Defs\nattribute [blueprint (statement := /-- s -/)] base\n'),
+    lean('Lib/More.lean', 'theorem more : True := trivial\n'),
+    lean('Lib/Blueprint.lean', 'import Lib.Defs\nimport Lib.More\nattribute [blueprint (statement := /-- s -/)] base more\n'),
     lean('.lake/build/lib/lean/Lib/Defs.ilean', JSON.stringify({ version: 3, module: 'Lib.Defs', references: {} })),
   ]);
-  assert.deepEqual([p.lib.modules, p.lib.builtModules], [1, 1], 'Lib/Defs.lean declares the one result, and it is built');
+  assert.deepEqual([p.lib.modules, p.lib.builtModules], [2, 1], 'Lib/Defs.lean and Lib/More.lean declare a result each, and the first is built');
+});
+
+test('the build notice counts each file that shares a label, and names the one that changed since its build', () => {
+  const file = (path, label) => lean(path, `@[blueprint "${label}"] theorem ${path[0]} : True := trivial\n`);
+  const trace = (path, text) => lean('.lake/build/lib/lean/' + path, `source ${P.lakeHash(text)}\n`);
+  const lib = label => {
+    const [a, b] = [file('A.lean', 'x'), file('B.lean', label)];
+    return P.parseProject([a, b, ...['A', 'B'].map(module => lean(`.lake/build/lib/lean/${module}.ilean`,
+      JSON.stringify({ version: 5, module, references: {} }))), trace('A.trace', a.text), trace('B.trace', b.text + '-- old')]).lib;
+  };
+  for (const label of ['y', 'x']) {
+    const { modules, builtModules, staleModules } = lib(label);
+    assert.deepEqual([modules, builtModules, staleModules], [2, 2, ['B']], label);
+  }
 });
 
 test('a library name at the root comes before one in an opened namespace', () => {

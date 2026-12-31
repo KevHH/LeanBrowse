@@ -28,7 +28,8 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # LeanBrowse's folder
 TEMPLATE = 'docs-page.html'                                           # the frame of docs.html, in ROOT
-FILES = ['css/docs.css', 'js/docs.js', 'docs/images']               # what docs.html needs beside it
+FILES = ['css/docs.css', 'js/docs.js', 'docs/images',               # what docs.html needs beside it, with the
+         'css/favicon.svg', 'css/favicon-32.png', 'css/apple-touch-icon.png']   # icon it shares with index.html
 # The page's links to a document, such as Getting started: href="docs/….md#…" in HTML, href: 'docs/….md#…' in a
 # script. Only links: a comment that names a document is left as it is.
 DOC_LINK = re.compile(r'''(href(?:=|:\s*)(["']))docs/([\w-]+\.md)(?:#([\w-]+))?(?=\2)''')
@@ -46,6 +47,9 @@ UNDERLINE = re.compile(r'^(?:=+|-+)\s*$')
 TABLE_RULE = re.compile(r'^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$')
 # A block of HTML: a line that starts with one of these elements, or that is one tag alone (as CommonMark says)
 HTML_BLOCK = re.compile(r'^</?(?:details|summary|table|tr|th|td|source)[\s>/]|^</?[a-z]+(?:\s[^<>]*)?>\s*$')
+# What the file name of a document may be: it goes into ids and links, and DOC_LINK finds no other
+DOCUMENT_NAME = re.compile(r'[\w-]+\.md', re.ASCII)
+MOST_NESTED = 20                                   # quotes and lists inside one another; the documents have 2
 TAG = re.compile(r'<(/?)([a-zA-Z][\w-]*)((?:\s+[\w-]+(?:="[^"]*")?)*)\s*/?>')
 ATTRIBUTE = re.compile(r'([\w-]+)(?:="([^"]*)")?')
 INLINE = re.compile(r'''
@@ -81,6 +85,7 @@ class Document:
     def __init__(self, folder, name, key, keys, repository):
         self.folder, self.name, self.key, self.keys, self.repository = folder, name, key, keys, repository
         self.headings, self.used = [], {}
+        self.depth = 0                                    # of the quote or the list that is being read
 
     def html(self):
         return self.blocks(read_document(self.folder, self.name).splitlines())
@@ -88,6 +93,9 @@ class Document:
     # ------------------------------------------------------------ blocks
 
     def blocks(self, lines):
+        self.depth += 1
+        if self.depth > MOST_NESTED:
+            raise ValueError('%s: quotes or lists more than %d deep' % (self.name, MOST_NESTED))
         out, i = [], 0
         while i < len(lines):
             line = lines[i]
@@ -131,6 +139,7 @@ class Document:
                     j += 1
                 out.append('<p>%s</p>' % self.inline('\n'.join(lines[i:j])))
                 i = j
+        self.depth -= 1
         return '\n'.join(out)
 
     @staticmethod
@@ -157,10 +166,12 @@ class Document:
         return j + 1
 
     def heading(self, level, source):
-        name = slug(source)
-        count = self.used.get(name, 0)                   # GitHub numbers a repeated heading: name, name-1, name-2
-        self.used[name] = count + 1
-        key = '%s/%s' % (self.key, name if not count else '%s-%d' % (name, count))
+        name = first = slug(source)
+        while name in self.used:                         # GitHub numbers a repeated heading: name, name-1, name-2
+            self.used[first] += 1
+            name = '%s-%d' % (first, self.used[first])
+        self.used[name] = 0
+        key = '%s/%s' % (self.key, name)
         self.headings.append((level, key, text_of(source).strip()))
         return '<h%d id="%s">%s</h%d>' % (level, html.escape(key), self.inline(source), level)
 
@@ -204,7 +215,7 @@ class Document:
             line, item = lines[i], ITEM.match(lines[i])
             if item and bool(item.group(2)) == bool(ordered):
                 items.append([item.group(3), []])
-                indent = line.index(item.group(3))
+                indent = item.start(3)
             elif line.strip() and line.startswith(' ' * indent):
                 items[-1][1].append(line[indent:])
             elif not line.strip():
@@ -296,6 +307,8 @@ class Document:
         if inside.startswith('images/'):
             return 'docs/' + inside
         in_repository = os.path.relpath(target, os.path.dirname(self.folder)).replace(os.sep, '/')
+        if in_repository.split('/')[0] == '..':          # nothing of this computer's is looked up, not even whether it is
+            raise ValueError('%s: the link %s leads out of the repository' % (self.name, url))
         if self.repository is None:                      # a download: the file sits beside docs.html
             return in_repository + ('#' + fragment if fragment else '')
         kind = 'tree' if os.path.isdir(target) else 'blob'
@@ -313,6 +326,9 @@ def documents(folder):
     """The documents of `folder`, in the order of the links in its README.md, the index, and named as there; any
     other comes after, named by its title: [(file name, id, name)]."""
     names = sorted(name for name in os.listdir(folder) if name.endswith('.md'))
+    for name in names:
+        if not DOCUMENT_NAME.fullmatch(name):
+            raise ValueError('the name of the document %r may hold only letters a to z, digits, - and _' % name)
     found = [('README.md', key_of('README.md'), 'Overview')]
     for label, name in re.findall(r'\[([^\]]+)\]\(([\w-]+\.md)(?:#[^)]*)?\)', read_document(folder, 'README.md')):
         if name in names and name not in [listed for listed, _, _ in found]:
@@ -326,13 +342,27 @@ def documents(folder):
 
 def read_document(folder, name):
     """The text of the file `name` of `folder`, a plain file there. A symbolic link could lead to any file of the
-    computer that makes the page, and docs.html would show it: ValueError instead."""
+    computer that makes the page, and docs.html would show it: ValueError instead, as for a NUL, which marks the place
+    of a piece in Document.inline()."""
     path = os.path.join(folder, name)
     if os.path.islink(path) or os.path.realpath(path) != os.path.join(os.path.realpath(folder), name):
         raise ValueError('%s is a symbolic link, or leads out of %s: docs.html is made only from plain files'
                          % (name, folder))
     with open(path, encoding='utf-8') as f:
-        return f.read()
+        text = f.read()
+    if '\0' in text:
+        raise ValueError('%s holds a NUL character' % name)
+    return text
+
+
+def fill(frame, values, name):
+    """`frame`, the text of the file `name`, with each {{key}} replaced by values[key], HTML. All are replaced in one
+    pass, so that a {{key}} in a value stays text. An error if `values` has no such key."""
+    def value_of(place):
+        if place.group(1) not in values:
+            raise ValueError('%s holds %s, which nothing fills in' % (name, place.group(0)))
+        return values[place.group(1)]
+    return re.sub(r'\{\{(\w+)\}\}', value_of, frame)
 
 
 def page(folder, repository, about, app, site=None):
@@ -355,17 +385,12 @@ def page(folder, repository, about, app, site=None):
     main = ('<main class="docs">\n<nav class="doc-list" aria-label="Documents"><ul>%s</ul></nav>\n'
             '<div class="doc-body">\n%s\n</div>\n</main>' % (''.join(entries), '\n'.join(articles)))
 
-    frame = read_document(ROOT, TEMPLATE)
-    for name, value in [('app', app), ('title', about['title']), ('version', about['version']),
-                        ('repository', about['repository-code']), ('url', about['url'])]:
-        frame = frame.replace('{{%s}}' % name, html.escape(value))
-    left = re.search(r'\{\{\w+\}\}', frame)
-    if left:
-        raise ValueError('%s holds %s, which tools/docs_html.py does not fill in' % (TEMPLATE, left.group(0)))
+    values = {'app': app, 'title': about['title'], 'version': about['version'],
+              'repository': about['repository-code'], 'url': about['url']}
+    frame = fill(read_document(ROOT, TEMPLATE), {key: html.escape(value) for key, value in values.items()}, TEMPLATE)
     if site is not None:
         frame = with_website(frame, site)
-    frame = replace_once(frame, re.compile(r'<main></main>'), '\0main\0')
-    return frame.replace('\0main\0', main)
+    return replace_once(frame, re.compile(r'<main></main>'), lambda _: main)
 
 
 def with_website(frame, site):
@@ -445,4 +470,8 @@ def citation():
                if not fields.get(key)]
     if missing:
         raise ValueError('CITATION.cff does not say %s' % ', '.join(missing))
+    # both become links, and the first is where the pages say that LeanBrowse is downloaded from
+    for key, address in [('repository-code', r'https://github\.com/[\w.-]+/[\w.-]+'), ('url', r'https://[^\s"\'<>]+')]:
+        if not re.fullmatch(address, fields[key], re.ASCII):
+            raise ValueError('CITATION.cff: %s is not an address of the form expected: %r' % (key, fields[key]))
     return fields

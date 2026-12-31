@@ -10,12 +10,55 @@ test('\\url and \\href in blueprint prose become links; an address may hold $\\s
   assert.ok(box.textContent.includes('\\url{javascript:alert(1)}'), 'an address that is not a web or mail address is not made a link');
 });
 
+test('a % in the address of a link is no comment; one after the \\\\ of a line break is', () => {
+  const statement = String.raw`See \href{https://a.org/Foo%27s_lemma}{this} and \url{https://a.org/b%20c}, 5\% of it.% not this
+Next \\% nor this
+line.`;
+  const [node] = P.parseProject([lean('A.lean', `@[blueprint (statement := /-- ${statement} -/)]\ntheorem a : True := trivial\n`)]).nodes;
+  assert.equal(node.statement, String.raw`See \href{https://a.org/Foo%27s_lemma}{this} and \url{https://a.org/b%20c}, 5\% of it.
+Next \\
+line.`);
+  assert.match(window.LBText.tex(node.statement), /href="https:\/\/a\.org\/Foo%27s_lemma"/);
+});
+
 test('security: a name or a title has maths, but no link: it stands in a box, a chip, a search item or a link', () => {
   const box = document.createElement('div');
   box.innerHTML = window.LBText.texTitle(String.raw`\href{https://x.org/phish}{Click \emph{here}} \url{https://x.org/u} \ref{a} $x^2$`);
   assert.equal(box.querySelectorAll('a').length, 0);
   assert.ok(box.querySelector('.katex') && box.querySelector('em'), 'maths and emphasis stay');
   assert.match(box.textContent, /^Click here https:\/\/x\.org\/u\sa /);
+});
+
+test('security: a name or a title is one line: a list in it makes no list, whose items the search would take for its own', () => {
+  const html = window.LBText.texTitle(String.raw`Main \begin{itemize}\item one\item two\end{itemize}\begin{enumerate}\item three\end{enumerate} \\ end \href{https://x.org}{\begin{itemize}\item four\end{itemize}}`);
+  assert.equal(html.replace(/\s+/g, ' '), 'Main one two three end four ');
+});
+
+test('a space may stand before a brace of \\href and \\url, as TeX allows', () => {
+  assert.equal(window.LBText.tex('\\href {https://x.org/a} {b} \\url {https://y.org}'), window.LBText.tex('\\href{https://x.org/a}{b} \\url{https://y.org}'));
+});
+
+test('security: the text of a \\href holds no link of its own, which would lead elsewhere than the link around it', () => {
+  const html = window.LBText.tex(String.raw`\href{https://a.org}{See \href{https://b.org}{here} and \ref{x}}`, () => '<a class="ref">x</a>');
+  assert.equal(html.replace(/\s/g, ' '), '<a href="https://a.org" target="_blank" rel="noopener">See here and x</a>');
+});
+
+test('security: a formula asks for no box larger than 10 em, so a short one cannot cover the page', () => {
+  const html = window.LBText.tex(String.raw`$\rule{500em}{500em}$ $\hspace{500em}$ $\raisebox{500em}{x}$`);
+  // without the MathML for screen readers, which is not drawn
+  const sizes = [...html.replace(/<math[\s\S]*?<\/math>/g, '').matchAll(/(\d+(?:\.\d+)?)em/g)].map(size => +size[1]);
+  assert.ok(html.includes('class="katex"') && Math.max(...sizes) < 20, 'the largest size is ' + Math.max(...sizes) + ' em');
+});
+
+test('security: a formula that would reach far out of its line by a negative size is shown as its source', () => {
+  const drawn = source => window.LBText.tex('$' + source + '$').includes('class="katex"');
+  for (const source of ['\\raisebox{-900em}{x}', '\\kern-500em x', '\\begin{matrix}a&b\\\\[-900em]c&d\\end{matrix}',
+    '\\kern-1em'.repeat(30) + ' x', '\\!'.repeat(200) + ' x',
+    '\\kern-1' + '0'.repeat(21) + 'em x']) 
+    assert.equal(window.LBText.tex('$' + source + '$'), '<code>' + window.LBText.esc(source) + '</code>');
+  for (const source of ['\\sum_{i=1}^n \\frac{a}{b}', '\\huge x', '\\sqrt{\\tfrac{a}{b}}',
+    '\\kern-1em x', '\\kern-0.8em'.repeat(25) + ' x', '\\!'.repeat(20) + 'x', 'W_{i}+'.repeat(300) + 'x', 'V_i^2+'.repeat(300) + 'x',
+    '\\begin{matrix}' + 'a\\\\'.repeat(100) + '\\end{matrix}']) assert.ok(drawn(source), source);
 });
 
 test('security: esc() is safe in text and in attributes in either kind of quotes; prose keeps its LaTeX quotes and accents', () => {
@@ -26,10 +69,10 @@ test('security: esc() is safe in text and in attributes in either kind of quotes
   assert.equal(box.querySelectorAll('*').length, 0, 'markup in prose stays text');
 });
 
-test('accents: \\c and \\v are letters, so only a space or a brace makes them accents; \\cite and \\vspace are not', () => {
+test('accents: \\c, \\v and \\H are letters, so only a space or a brace makes them accents; \\cite and \\vspace are not', () => {
   const box = document.createElement('div');
-  box.innerHTML = window.LBText.tex(String.raw`K\"opf, \'{E}cole, Fran\c{c}ois, Ga\v s, \cite{Foo} \vspace{1em} \centering \cdots`);
-  assert.equal(box.textContent, String.raw`Köpf, École, François, Gaš, [Foo] \vspace{1em} \centering \cdots`);
+  box.innerHTML = window.LBText.tex(String.raw`K\"opf, \'{E}cole, Fran\c{c}ois, Ga\v s, Erd\H{o}s, \cite{Foo} \Huge \vspace{1em} \centering \cdots`);
+  assert.equal(box.textContent, String.raw`Köpf, École, François, Gaš, Erdős, [Foo] \Huge \vspace{1em} \centering \cdots`);
 });
 
 test('names that every JavaScript object has, such as toString, have no explanation', () => {
@@ -209,4 +252,38 @@ test('security: a macro longer than 2,000 characters, or never closed, is left o
   } finally {
     T.useMacros({});
   }
+});
+
+test('security: Lean code with a string or a comment that never ends is read in milliseconds; it is one to the end', () => {
+  const start = performance.now();
+  for (const [code, kind] of [['"' + '\\"'.repeat(100000), 'ls'], ['/- '.repeat(100000), 'lc']]) {
+    assert.ok(window.LBText.lean('by ' + code).endsWith(`<span class="${kind}">${window.LBText.esc(code)}</span>`), kind);
+  }
+  assert.ok(performance.now() - start < 2000, 'took ' + Math.round(performance.now() - start) + ' ms');
+});
+
+test('Lean code: a string goes on after a \\ at the end of a line', () => {
+  const box = document.createElement('div');
+  box.innerHTML = window.LBText.lean('def s := "a \\\n  by" ++ t\nby "c"');
+  assert.deepEqual([...box.querySelectorAll('.ls, .lkw')].map(part => part.textContent), ['def', '"a \\\n  by"', 'by', '"c"']);
+});
+
+test('Lean code: a quotation mark as a character, or in a raw string that ends in a \\, starts no string', () => {
+  for (const text of [`'"'`, `'\\"'`, 'r"\\"', 'r#"a "b"#']) {
+    const box = document.createElement('div');
+    box.innerHTML = window.LBText.lean(`def pair := (${text}, by 1)`);
+    assert.deepEqual([...box.querySelectorAll('.ls, .lkw')].map(part => part.textContent), ['def', text, 'by']);
+  }
+});
+
+test('Lean code has colours: a comment, a text, a number and a keyword; none of them inside another', () => {
+  const box = document.createElement('div');
+  box.innerHTML = window.LBText.lean('-- by 1\ndef a := "by 2" ++ 3');
+  assert.deepEqual([...box.querySelectorAll('.lc, .ls, .ln, .lkw')].map(e => e.className.split(' ')[0] + ' ' + e.textContent),
+    ['lc -- by 1', 'lkw def', 'ls "by 2"', 'ln 3']);
+});
+
+test('\\cref names the kind of what it refers to; \\ref and \\eqref do not', () => {
+  const ref = (label, withKind) => (withKind ? 'Theorem ' : '') + label;
+  assert.equal(window.LBText.tex(String.raw`\cref{a}, \ref{a}, \eqref{a}`, ref).replace(/\s/g, ' '), 'Theorem a, a, a');
 });

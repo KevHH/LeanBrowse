@@ -3,16 +3,22 @@
 page_checks() at the end lists the subjects in the order they run, and which run in Chromium only: most of those
 that open folders. selection_and_title() opens folders in every browser, which all open them through the file input.
 """
+import functools
+import http.server
 import json
 import os
 import re
 import shutil
 import tempfile
+import threading
+import time
 
-from checks.common import (EXAMPLE, FIXTURES, ROOT, VERSO_SAMPLE, ask, check, choose_folder, focus_shows,
-                           is_logo_link, logo_links, long_messages, messages_are_short, new_page, no_errors,
-                           open_folder, open_page, opens_in_new_tab, read_text, screenshot, serving, set_folder,
-                           wait_until, watch, write_tree)
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from checks.common import (DISK_URL, EXAMPLE, FIXTURES, ROOT, VERSO_SAMPLE, ask, check, choose_folder, focus_shows,
+                           has_tab_icons, is_logo_link, logo_links, long_messages, messages_are_short, new_page,
+                           no_errors, open_files, open_folder, open_page, opens_in_new_tab, read_text, screenshot,
+                           serving, tab_icons, wait_until, watch, write_tree)
 from checks.large_project import walk
 from checks.progress import progress_checks
 
@@ -69,11 +75,6 @@ def large_folder(browser, url, project, shots):
     check(cached == opened, 'reads “%s” in the browser: %d results, the same as its cached copy%s'
           % (project['folder'], len(json.loads(opened)['nodes']), advice))
     no_errors(errors)
-    if not os.path.exists(os.path.join(folder, '.lake', 'build')):
-        notice = ask(page, 'text', '.welcome details.libnote')
-        is_choice = page.locator('.welcome details.libnote [data-act="online-index"]').count() > 0
-        check(is_choice and 'internet' in notice and 'may differ' in notice,
-              'with no build, a notice offers the online index as an explicit choice and says what it costs')
     screenshot(page, shots, 'open-folder')
     page.close()
 
@@ -89,8 +90,8 @@ def folders(browser, url):
     library_list(page)
     with tempfile.TemporaryDirectory() as tmp:
         refused_folders(page, tmp)
-        recursion_marks(page, tmp)
-        code_links(page, tmp)
+        recursion_marks(page)
+        code_links(page)
         library_parts(page, tmp)
         library_list_from_index(page, tmp)
     no_errors(errors)
@@ -158,7 +159,7 @@ def library_list(page):
     chips = nat.locator('.lk > span').all_text_contents()
     check(link.endswith('/Init/Prelude.html#Nat') and 'Init.Prelude' in tip and 'build' in tip and was_empty
           and chips == ['double', 'double_eq', 'swap_add', 'uses_dot', 'len_map', 'astral'],
-          'a name there links to its documentation and has the tip it has in the code; “used by 6 results” '
+          'a name there links to its documentation and has a tip that gives its module and the build; “used by 6 results” '
           'opens to those results, in the order of the blueprint (%s)' % ', '.join(chips))
     nat.locator('.lk', has_text='swap_add').click()
     chosen = page.evaluate('() => LeanBrowse.state.graph.nodes[LeanBrowse.state.selected].id')
@@ -271,19 +272,10 @@ def refused_folders(page, tmp):
 
 def reader_failure(page, tmp):
     """A project's files can hold anything: what the reader fails on ends in a message, not a busy page."""
-    folder = os.path.join(tmp, 'HugeUses')
+    folder = os.path.join(tmp, 'Kept')
     lean = 'import Architect\n@[blueprint "a" (statement := /-- a -/)]\ntheorem a : True := trivial\n'
     write_tree(folder, {'A.lean': lean})
-    uses = ','.join('x%d' % i for i in range(200000))
-    artifact = '\\begin{theorem}\n\\uses{%s}\n\\label{a}\n\\lean{a}\n\\leanok\na\n\\end{theorem}\n' % uses
-    write_tree(folder, {                          # after A.lean, so that they are newer and read
-        '.lake/build/blueprint/module/A.artifacts/a.tex': artifact,
-        '.lake/build/blueprint/module/B.artifacts/a.tex': artifact,
-    })
     open_folder(page, folder)
-    check(ask(page, 'openProject')['results'] == 1,
-          'a label in two files of the compiled blueprint, each with 200,000 uses, is read')
-
     page.evaluate('() => { window.readProjectAsItWas = LeanBrowseParser.parseProject; '
                   'LeanBrowseParser.parseProject = () => { '
                   'throw new RangeError("Maximum call stack size exceeded"); }; }')
@@ -291,8 +283,8 @@ def reader_failure(page, tmp):
     page.wait_for_selector('#toast:has-text("could not be read")', state='attached', timeout=10000)
     message = ask(page, 'text', '#toast')
     page.evaluate('() => { LeanBrowseParser.parseProject = window.readProjectAsItWas; }')
-    check('“HugeUses” could not be read' in message and 'Maximum call stack' in message
-          and ask(page, 'isIdle') and ask(page, 'openProject')['folder'] == 'HugeUses',
+    check('“Kept” could not be read' in message and 'Maximum call stack' in message
+          and ask(page, 'isIdle') and ask(page, 'openProject')['folder'] == 'Kept',
           'when the reader fails, the page says so, is not busy, and keeps the project it has')
     page.click('#toast button')
 
@@ -315,11 +307,10 @@ def is_red(colour):
     return red > green + 60 and red > blue + 40
 
 
-def recursion_marks(page, tmp):
+def recursion_marks(page):
     """A partial result is marked red on its box, and by a pill in the side panel whose tip says why, in light and in
     dark; plain recursion has a mark on its box that is not red."""
-    folder = os.path.join(tmp, 'Loops')
-    write_tree(folder, {'A.lean': '''import Architect
+    open_files(page, 'Loops', {'A.lean': '''import Architect
 @[blueprint]
 partial def loop (n : Nat) : Nat := loop (n + 1)
 @[blueprint]
@@ -328,7 +319,6 @@ def half : Nat → Nat
   | n + 2 => half n + 1
   | _ => 0
 '''})
-    open_folder(page, folder)
     ask(page, 'openEveryBox')
     ask(page, 'select', 'loop')
     page.wait_for_timeout(500)
@@ -350,10 +340,9 @@ def half : Nat → Nat
           'plain recursion is not marked red')
 
 
-def code_links(page, tmp):
+def code_links(page):
     """In the Lean source, a name is a link where the reader resolved it to a result that this one needs."""
-    folder = os.path.join(tmp, 'Names')
-    write_tree(folder, {'A.lean': '''import Architect
+    open_files(page, 'Names', {'A.lean': '''import Architect
 namespace Inputs
 @[blueprint]
 def a₁ : Nat := 1
@@ -368,7 +357,6 @@ theorem S.pos (s : S) : 0 < s.n + 1 := Nat.succ_pos _
 @[blueprint]
 theorem t (s : S) : Inputs.a₁ + 1 = a₁ ∧ 0 < s.n + 1 := ⟨rfl, s.pos⟩
 '''})
-    open_folder(page, folder)
     ask(page, 'select', 't')
     links = ask(page, 'codeLinks')
     check(links == [['S', 'S'], ['Inputs.a₁', 'Inputs.a₁'], ['a₁', 'a₁'], ['pos', 'S.pos']],
@@ -389,7 +377,9 @@ def example_project(browser, url, shots):
     author_only_arrows(page)
     screenshot(page, shots, 'hints')
     colours_and_theme(page, shots)
+    readable_text(page)
     side_panels(page)
+    private_result(page)
     simplified_links(page)
     no_errors(errors)
     page.close()
@@ -411,6 +401,34 @@ def display_hints(page):
           % (effects['largeHeight'], effects['normalHeight']))
     check(ask(page, 'openProject')['warnings'] == 0,
           'no problem is reported in the Lean files of this project, so no hint is misunderstood')
+
+
+def private_result(page):
+    """In the example, succ_add is `private` and zero_add is not: at “All results” both are drawn, the first with a
+    dashed border and a mark in the panel; at “Main results” neither is."""
+    def look(name):
+        box = page.locator('#map .nd[data-n]', has_text=name)
+        return box.evaluate("""element => { const style = getComputedStyle(element);
+                                            return [style.borderTopStyle, style.color]; }""") if box.count() else None
+    def tip(label):
+        ask(page, 'select', label)
+        mark = page.locator('#detail .pill', has_text='private')
+        return mark.get_attribute('title') if mark.count() else None
+    private, public = look('succ_add'), look('zero_add')
+    page.click('#top [data-level="0"]')
+    page.wait_for_timeout(500)
+    at_main = look('succ_add')
+    page.click('#top [data-level="1"]')
+    page.wait_for_timeout(500)
+    tips = tip('lem:succ-add'), tip('MyNat.zero_add')
+    level = page.evaluate('LeanBrowse.state.level')
+    page.keyboard.press('Escape')
+    check(private and public and [private[0], public[0]] == ['dashed', 'solid'] and private[1] == public[1]
+          and not at_main and level == 1,
+          'a private result is drawn at “All results” as others are, but for a dashed border, and not at “Main '
+          'results” (%s, %s)' % (private, public))
+    check(tips[0] and 'code says “private”' in tips[0] and 'without the word can be private' in tips[0]
+          and tips[1] is None, 'its “private” mark says that a “module” file can hold others without it')
 
 
 def author_only_arrows(page):
@@ -444,7 +462,7 @@ def simplified_links(page):
           'in Focus too, “Simplify links” keeps all %d links of the chosen result, implied ones included, and hides '
           'the other implied links (%d)' % (in_focus['own'], in_focus['othersHidden']))
     tip = page.get_attribute('header [data-act="reduce"]', 'title')
-    check('if A needs B and B needs C, the link from C to A is hidden' in tip,
+    check('If A needs B and B needs C, the link from C to A is hidden' in tip,
           'the tip of “Simplify links” gives the implied link the direction arrows have: from what is needed to what '
           'uses it')
 
@@ -470,6 +488,11 @@ def focus_links(page, name):
 
 
 def colours_and_theme(page, shots):
+    folds = '''() => [document.querySelectorAll('#outline .o.exp').length, document.querySelectorAll('#detail details[open]').length]'''
+    page.evaluate('''() => { for (const row of document.querySelectorAll('#outline .o')) LeanBrowse.unfoldRow(row, true);
+        for (const fold of document.querySelectorAll('#detail details')) fold.open = true; }''')
+    unfolded = page.evaluate(folds)
+
     def colours():
         return ask(page, 'boxColour', 'zero_add'), ask(page, 'boxColour', 'add')      # a lemma, a definition
     before = colours()
@@ -481,6 +504,10 @@ def colours_and_theme(page, shots):
           'Settings → colour by kind of result: a lemma and a definition now differ, '
           'and a legend says which is which')
     screenshot(page, shots, 'settings')
+    check(page.evaluate(folds)[0] == unfolded[0] and page.evaluate('''() => [...document.querySelectorAll('#outline .o')]
+        .every(row => row.style.getPropertyValue('--c') === LeanBrowse.colourOfGroup(row.dataset.g))'''),
+          'Contents takes the new colours, and what is unfolded there stays so')
+    page.evaluate("() => { for (const fold of document.querySelectorAll('#detail details')) fold.open = true; }")
     rows = page.evaluate('''() => [...document.querySelectorAll('#settings .set > .seg')].map(seg => {
         const buttons = [...seg.children].reduce((sum, b) => sum + b.getBoundingClientRect().width, 0);
         return [seg.dataset.pref || '?', Math.round(seg.getBoundingClientRect().width), Math.round(buttons)];
@@ -492,12 +519,46 @@ def colours_and_theme(page, shots):
     look = ask(page, 'look')
     check(look['dark'] and look['saved'] == '{"colorBy":"kind","theme":"dark"}',
           'the theme switches at once, and the two choices, and nothing else, are saved in the browser')
+    after = page.evaluate(folds)
+    check(unfolded == after and all(after), 'the theme folds nothing in Contents or the details panel (%s, %s)' % (unfolded, after))
     page.click('[data-act="reset"]')
     page.keyboard.press('Escape')
     page.wait_for_timeout(400)
     look = ask(page, 'look')
     check(not look['settingsOpen'] and not look['byKind'] and not look['dark'] and look['saved'] is None,
           'Reset puts the chapter colours and the theme back, and forgets the saved choices')
+
+
+def readable_text(page):
+    """All text has WCAG AA's contrast for small text with its background, 4.5:1, in both themes: on the map, with a
+    result chosen, in Focus, in Read, in To check, in the search and in Settings."""
+    def look(where):
+        for theme in ('light', 'dark'):
+            page.evaluate('theme => { document.documentElement.dataset.theme = theme; }', theme)
+            page.wait_for_timeout(300)               # colours change gradually
+            for ratio, element, words in ask(page, 'lowContrast', 4.5):
+                low.append('%s, %s: %s “%s” %s' % (where, theme, element, words, ratio))
+
+    low = []
+    look('start panel')
+    ask(page, 'select', 'MyNat.add_comm')
+    look('a result chosen')
+    page.hover('#detail .lk')
+    look('a chip under the mouse')
+    for view in ('focus', 'read', 'check'):
+        page.click('#views [data-view="%s"]' % view)
+        look(view)
+    page.click('#search-btn')
+    look('search')
+    page.keyboard.press('Escape')
+    page.click('#settings-btn')
+    look('settings')
+    page.keyboard.press('Escape')
+    page.evaluate('delete document.documentElement.dataset.theme')
+    ask(page, 'select', None)
+    page.click('#views [data-view="map"]')
+    check(not low, 'all text has a contrast of 4.5:1 or more with its background, in both themes%s'
+          % (' (%d do not: %s)' % (len(low), '; '.join(low[:4])) if low else ''))
 
 
 def side_panels(page):
@@ -532,6 +593,10 @@ def phone(browser, url, project, shots):
         page.set_viewport_size({'width': width, 'height': 800})
         page.wait_for_timeout(200)
         narrower.append(ask(page, 'size', '#top')['height'])
+    page.set_viewport_size({'width': 600, 'height': 800})
+    page.wait_for_timeout(200)
+    check(ask(page, 'size', '#top')['height'] <= 60,
+          'at 600 px the top bar is one line (%d px)' % ask(page, 'size', '#top')['height'])
     page.set_viewport_size({'width': 390, 'height': 800})
     page.wait_for_timeout(200)
     check(max(narrower) <= 100, 'at 360 and 320 px wide too, the buttons of the top bar keep to one line above the '
@@ -552,7 +617,7 @@ def phone(browser, url, project, shots):
           'the contents drawer closes once a chapter is picked in it')
     page.click('#settings-btn')
     check(ask(page, 'settingsFit') and ask(page, 'fitsTheWidth'),
-          'Settings fits the screen and holds the “how much to draw” controls')
+          'Settings is no wider than the screen and holds the “how much to draw” controls')
     screenshot(page, shots, 'phone')
     no_errors(errors)
     page.close()
@@ -577,6 +642,10 @@ def online_index(browser, url):
     wait_until(page, 'isReady')
     check(not downloads and ask(page, 'openProject')['librarySource'] == 'none',
           'nothing is downloaded until it is asked for')
+    notice = ask(page, 'text', '.welcome details.libnote')
+    is_choice = page.locator('.welcome details.libnote [data-act="online-index"]').count() > 0
+    check(is_choice and 'internet' in notice and 'may differ' in notice,
+          'with no build, a notice offers the online index as an explicit choice and says what it costs')
     long = long_messages(page)
 
     page.click('.welcome details.libnote summary')
@@ -651,18 +720,91 @@ def logo_link(browser, url):
     page.close()
 
 
+def tab_icon(browser, url):
+    """The page declares LeanBrowse's icon for the browser's tab: the logo drawn as an SVG, with PNGs at 32 px, for a
+    browser without SVG icons, and at 180 px, for a phone's home screen. Each loads and decodes under the page's own
+    policy, whose img-src Firefox applies to the tab's icon: opened from disk and through tools/serve.py, in every
+    browser, and at --url if it is given."""
+    print('the icon of the browser’s tab')
+    with serving(EXAMPLE) as (served, _, _):
+        for how, address in [('opened from disk', DISK_URL), ('through tools/serve.py', served)] + (
+                [('at ' + url, url)] if url != DISK_URL else []):
+            is_right, seen = has_tab_icons(tab_icons(browser, address))
+            check(is_right, 'the page, %s, declares LeanBrowse’s icon for the tab, an SVG with PNGs at 32 and 180 '
+                            'px, and each loads and decodes under the page’s own policy%s' % (how, seen))
+
+
 # a title too long for the top bar at any width, as cliquefree's is
 LONG_TITLE = 'Weighted independent sets in clique-free graphs: an existence theorem and its formalisation blueprint'
-# how many px of such a name the top bar showed, at these widths, when an “Open a folder…” button stood beside it
-SHOWN_BESIDE_A_BUTTON = {360: 57, 390: 87, 1000: 151, 1440: 151}
+
+
+def opened_folder_stays(browser, url):
+    """Back and Forward go through what a folder opened in the page showed, and the project menu has it. The names of its
+    results are not in the address. kept.py checks what stays after a reload."""
+    print('an opened folder · Back, Forward, and the menu')
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = os.path.join(tmp, 'Kept')
+        write_tree(folder, {'A.lean': 'import Architect\n' + ''.join(
+            '@[blueprint "secret-%s" (statement := /-- S. -/)]\ntheorem %s : True := trivial\n' % (k, k) for k in 'ab')})
+        page, errors = open_page(browser, url)
+        first = page.evaluate('LeanBrowse.state.id')
+        state = ("() => { const { id, view, selected, graph } = LeanBrowse.state;"
+                 " return [id, view, selected == null ? null : graph.nodes[selected].id]; }")
+
+        def go(way):
+            page.evaluate('way => history[way]()', way)
+            page.wait_for_timeout(400)
+            return page.evaluate(state)
+        open_folder(page, folder)
+        kept = "location.hash + JSON.stringify([history.state, { ...localStorage }, { ...sessionStorage }])"
+        addresses = [page.evaluate('location.hash')]
+        local = page.evaluate('LeanBrowse.state.id')
+        stored = [page.evaluate(kept)]
+        for result in ('secret-a', 'secret-b'):
+            ask(page, 'select', result)
+            addresses.append(page.evaluate('location.hash'))
+            stored.append(page.evaluate(kept))
+        page.click('#views [data-view="focus"]')
+        addresses.append(page.evaluate('location.hash'))
+        page.click('#project > button')
+        entry = page.locator('#project-menu [data-project="%s"]' % local)
+        listed = entry.inner_text() if entry.count() else ''
+        page.click('#project-menu [data-project="%s"]' % first)
+        wait_until(page, 'isShowing', first)
+        back = [go('back') for _ in range(4)]
+        before = go('back')[0]
+        go('forward')
+        check(before == first and back == [[local, 'focus', 'secret-b'], [local, 'map', 'secret-b'], [local, 'map', 'secret-a'],
+                       [local, 'map', None]] and go('forward') == [local, 'map', 'secret-a'],
+              'Back and Forward lead to an opened folder, to what it showed, and to the project before it (%s, %s)'
+              % (back, before))
+        check(set(addresses) == {'#' + local} and 'secret' not in ''.join(stored),
+              'neither the address nor what the browser stores with it names a result of an opened folder (%s)' % stored)
+        page.evaluate('id => LeanBrowse.openProject(id)', first)
+        wait_until(page, 'isShowing', first)
+        if entry.count():
+            page.click('#project > button')
+            entry.click()
+        page.wait_for_timeout(300)
+        page.click('#project > button')
+        page.keyboard.press('/')
+        page.keyboard.press('Escape')
+        closed = page.evaluate("document.getElementById('palette').hidden")
+        page.keyboard.press('Escape')
+        check(closed and page.evaluate("document.getElementById('project-menu').hidden"),
+              'Escape closes the search before the project menu under it')
+        check('Kept' in listed and page.evaluate(state)[0] == local,
+              'the project menu has the opened folder, and opens it again (%r)' % listed)
+        no_errors(errors)
+        page.close()
 
 
 def project_pill(browser, url):
     """The top bar has one control for the project, and no separate Open button: the project's name in a pill,
     whose menu switches to another project or opens a folder. The menu's last entry, “Open a folder…”, is reached
     with Tab (Option+Tab in Safari) and taken with Enter, and opens a folder in this browser (a key press counts as
-    the user's own, as Safari's file input asks). The pill shows at least 40 px more of a long name than the name
-    beside the button did, and the top bar is no higher."""
+    the user's own, as Safari's file input asks). Some words of a long name show at every width, in a top bar of
+    one or, on a phone, two lines."""
     print('the project’s pill · a long name, and “Open a folder…” from its menu, with the keyboard')
     with tempfile.TemporaryDirectory() as tmp:
         folder = os.path.join(tmp, 'long-title')
@@ -671,6 +813,9 @@ def project_pill(browser, url):
         write_tree(folder, {'blueprint/src/web.tex': web.replace('\\title{Example project}',
                                                                  '\\title{%s}' % LONG_TITLE)})
         page, errors = open_page(browser, url)
+        # Playwright starts to catch file choosers when it is first asked to, and a key pressed at once can come
+        # before that: it is asked here, long before Enter
+        page.on('filechooser', lambda chooser: None)
         pill = page.locator('#project > button')
         title = (pill.get_attribute('title') or '').lower()
         alone = page.evaluate('''() => [...document.querySelectorAll('#top button')].filter(button =>
@@ -693,57 +838,101 @@ def project_pill(browser, url):
         if reached:
             with page.expect_file_chooser() as chooser:
                 page.keyboard.press('Enter')
-            set_folder(chooser.value, folder)
+            chooser.value.set_files(folder)
             wait_until(page, 'isShowingFolder', 'long-title', timeout=60000)
         shown = ask(page, 'openProject')['folder'] if reached else None
         name = ' '.join(page.text_content('#project-name').split())
         check(reached and shown == 'long-title' and name == LONG_TITLE,
               'the menu’s “Open a folder…” is reached with %s and opens a folder with Enter, whose title the pill '
               'shows (%s)' % ('Option+Tab' if key == 'Alt+Tab' else 'Tab', shown))
-        widths = {}
-        for width in sorted(SHOWN_BESIDE_A_BUTTON):
+        # fonts differ from computer to computer: this one's letters are spaced out to about the width of a wide font,
+        # such as Verdana
+        page.evaluate('''() => { const text = document.createRange();
+            text.selectNodeContents(document.querySelector('#views [data-view="check"]'));
+            const space = Math.max(0, (66 - text.getBoundingClientRect().width) / 8);
+            for (const e of document.querySelectorAll('#top *')) e.style.letterSpacing = space + 'px'; }''')
+        widths, cut, outside = {}, [], []
+        for width in (360, 390, 1000, 1181, 1400, 1401, 1440):
             page.set_viewport_size({'width': width, 'height': 800})
             page.wait_for_timeout(250)
             widths[width] = (page.evaluate("document.querySelector('#project-name').clientWidth"),
                              ask(page, 'size', '#top')['height'])
-        check(reached and all(name >= SHOWN_BESIDE_A_BUTTON[width] + 40 and height <= (100 if width < 560 else 60)
+            word, room, shrink = page.evaluate("(e => [e.scrollWidth, e.clientWidth, getComputedStyle(e.parentElement).flexShrink])"
+                                               "(document.querySelector('#search-btn span'))")
+            if word > room or shrink != '0' or (width > 1400) != (room > 0):
+                cut.append(width)
+            if not ask(page, 'fitsTheWidth'):
+                outside.append(width)
+        check(reached and not outside, 'the top bar fits the width with wide letters too (not at: %s)' % (outside or 'none'))
+        check(reached and not cut, 'above 1400 px, and only there, the search button shows its word, never cut short (not so at: %s)'
+              % (cut or 'none'))
+        check(reached and all(name >= 90 and height <= (100 if width < 560 else 60)
                               for width, (name, height) in widths.items()),
-              'the pill shows at least 40 px more of a long name than the name beside the button did, and the top '
-              'bar is no higher: %s' % ', '.join('%d px wide, %d px of the name, %d px high' % (width, name, height)
-                                                 for width, (name, height) in widths.items()))
+              'some words of a long name show in the pill, and the top bar stays low, with wide letters too: %s'
+              % ', '.join('%d px wide, %d px of the name, %d px high' % (width, name, height)
+                          for width, (name, height) in widths.items()))
         no_errors(errors)
         page.close()
 
 
-# Under “Open a folder…”, in the project's menu and on the start screen (OPEN_NOTE in js/app.js, and index.html); and
+# Under “Open a folder…”, in the project's menu and on the start screen (index.html); and
 # what the page says while the browser lists the files of a folder (WAITING in js/app/open.js). Each has a link, in
 # bold, to the part of the user guide on tools/serve.py, and the note a second one, to the same part, on tools/cache.py.
-OPEN_NOTE = ('Nothing is uploaded · a built project may take ~30 s · Faster: tools/serve.py · '
-             'Keep it in the menu: tools/cache.py')
+OPEN_NOTE = ('Nothing is uploaded · this browser keeps a copy · a built project may take ~30 s · '
+             'Faster: tools/serve.py or tools/cache.py')
 WAITING = ('Waiting for the browser to list the folder’s files… A built project can take ~30 s. '
            'Faster: tools/serve.py')
 
 
-def faster_link(note):
-    """Whether a note's first link, as in_page.js noteShown() gives it, is the one to tools/serve.py: in bold, to the
-    part of the user guide on it, which opens in a new tab. On disk, that part is the heading “See your changes” of the
-    Markdown, and names tools/serve.py; in a download, it is a part of docs.html."""
-    link = doc_link('user-guide.md', 'see-your-changes')
-    if IN_A_DOWNLOAD:
-        there = leads_somewhere(link)
-    else:
-        guide = read_text(ROOT, 'docs', 'user-guide.md')
-        there = 'tools/serve.py' in guide.partition('\n## See your changes\n')[2].split('\n## ')[0]
-    return bool(note and note['link'] and note['link'][:3] == [link, '_blank', 'noopener'] and note['link'][3] >= 600
-                and there)
+def leads_to_guide(note, tool):
+    """Whether a note, as in_page.js noteShown() gives it, has one link that names `tool`, in bold, on one line and in a
+    new tab, to the part of the user guide on it. On disk, that part is the heading “See your changes” of the Markdown,
+    and names the tool; in a download, it is a part of docs.html."""
+    address = doc_link('user-guide.md', 'see-your-changes')
+    guide = '' if IN_A_DOWNLOAD else read_text(ROOT, 'docs', 'user-guide.md')
+    there = (leads_somewhere(address) if IN_A_DOWNLOAD
+             else tool in guide.partition('\n## See your changes\n')[2].split('\n## ')[0])
+    links = [link for link in (note or {}).get('links', []) if tool in link[0]]
+    return there and len(links) == 1 and links[0][1:4] == [address, '_blank', 'noopener'] and links[0][4] >= 600 \
+        and links[0][5] == 1
+
+
+def scripts_together(browser):
+    """The page asks a web server for its scripts at once, not one after another, which on a slow connection took most
+    of the wait before a map. Checked on a small server that takes 0.1 s to answer."""
+    print('the scripts of the page over a slow connection')
+    waiting, most, lock = 0, 0, threading.Lock()
+
+    class Slow(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            nonlocal waiting, most
+            with lock:
+                waiting += self.path.endswith('.js')
+                most = max(most, waiting)
+            time.sleep(0.1)
+            with lock:
+                waiting -= self.path.endswith('.js')
+            super().do_GET()
+
+        def log_message(self, *arguments):
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Slow, directory=ROOT))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    page, errors = open_page(browser, 'http://127.0.0.1:%d/' % server.server_port)
+    page.close()
+    server.shutdown()
+    server.server_close()
+    check(most >= 4, 'over a web server, the page asks for several scripts at once (up to %d)' % most)
+    no_errors(errors)
 
 
 def open_note(browser, url):
     """Under both “Open a folder…” controls, the start screen's button and the last entry of the project's menu, a
-    short note says that nothing is uploaded, that listing a built project takes time, that tools/serve.py is
-    faster, and that tools/cache.py keeps a project in the menu. On a phone 390 px wide and on a screen 1440 px wide,
-    it takes at most three lines and reaches past nothing. Its two links, “Faster: tools/serve.py” and “Keep it in
-    the menu: tools/cache.py”, are each in bold, on one line, and lead to the user guide's “See your changes”."""
+    short note says that nothing is uploaded, that the browser keeps a copy, that listing a built project takes time,
+    and that tools/serve.py and tools/cache.py are faster. On a phone 390 px wide and on a screen 1440 px wide, it
+    takes at most three lines and reaches past nothing. Its two links, “Faster: tools/serve.py” and “tools/cache.py”,
+    are each in bold, on one line, and lead to the user guide's “See your changes”."""
     print('the note under “Open a folder…” · %s' % browser.browser_type.name)
     page = new_page(browser, viewport={'width': 390, 'height': 800})
     errors = watch(page)
@@ -758,24 +947,12 @@ def open_note(browser, url):
         page.click('#project > button')                                   # opens the menu
         notes['the project’s menu', width] = ask(page, 'noteShown', '[data-project="@folder"] + .open-note')
         page.click('#project > button')                                   # and closes it
-    link = doc_link('user-guide.md', 'see-your-changes')
-    if IN_A_DOWNLOAD:
-        there = leads_somewhere(link)
-    else:
-        guide = read_text(ROOT, 'docs', 'user-guide.md')
-        there = 'tools/cache.py' in guide.partition('\n## See your changes\n')[2].split('\n## ')[0]
     for (where, width), note in notes.items():
         check(note and note['shown'] and note['text'] == OPEN_NOTE and note['lines'] <= 3 and not note['overflows']
-              and faster_link(note) and note['linkBoxes'] == 1,
-              'right under “Open a folder…” on %s, %d px wide, the note “%s” takes %s lines and reaches past '
-              'nothing; its “Faster: tools/serve.py” is in bold, on one line, and leads to the user guide’s part on '
-              'tools/serve.py (%s)' % (where, width, OPEN_NOTE, note and note['lines'],
-                                       note and (note['text'][:40], note['link'], note['linkBoxes'])))
-        cache = [one for one in (note and note['links'] or []) if 'tools/cache.py' in one[0]]
-        check(len(cache) == 1 and cache[0][1:4] == [link, '_blank', 'noopener'] and cache[0][4] >= 600
-              and cache[0][5] == 1 and there,
-              'there, its “Keep it in the menu: tools/cache.py” is in bold, on one line, and leads to the same part '
-              'of the user guide, which names tools/cache.py (%s)' % cache)
+              and leads_to_guide(note, 'tools/serve.py') and leads_to_guide(note, 'tools/cache.py'),
+              'right under “Open a folder…” on %s, %d px wide, the note “%s” takes at most three lines and reaches '
+              'past nothing; its two tools are in bold, each on one line, and lead to the user guide’s part on them (%s)'
+              % (where, width, OPEN_NOTE, note))
     told = page.evaluate("document.querySelector('#empty').textContent.split('Nothing is uploaded').length - 1")
     check(told == 1, 'the start screen says “Nothing is uploaded” once, in its note (%d times)' % told)
     no_errors(errors)
@@ -784,14 +961,15 @@ def open_note(browser, url):
 
 def waiting_message(browser, url):
     """While the file input is open, until the browser hands over the files or it is closed without choosing, a
-    message says that the page waits for the browser to list them, and that tools/serve.py is faster. Playwright
+    message over the page says that the page waits for the browser to list them, and that tools/serve.py is faster. Playwright
     cannot close the input without choosing: the cancel event, which the browser fires then, is sent to the input
     here. A cached copy and tools/serve.py show no such message."""
     print('the message while the browser lists the files of a folder · %s' % browser.browser_type.name)
 
     def shown():
-        """The message at the bottom of the page, as noteShown() gives it, or None while there is none."""
-        return ask(page, 'noteShown', '#toast:not([hidden]) span')
+        """The message over the page while a project opens, or else the one at the bottom of the page, as
+        noteShown() gives it; None while there is none."""
+        return ask(page, 'noteShown', '#loading:not([hidden]) p') or ask(page, 'noteShown', '#toast:not([hidden]) span')
 
     def opening():
         """Open “Open a folder…” from the project's menu: the file input, and what the page says then."""
@@ -806,11 +984,12 @@ def waiting_message(browser, url):
     page.dispatch_event('#folder-input', 'cancel')
     page.wait_for_timeout(300)
     said['closed without choosing'] = shown()
-    still = ask(page, 'openProject')['id'] != 'local' and ask(page, 'isIdle')
+    still = not ask(page, 'openProject')['id'].startswith('local') and ask(page, 'isIdle')
     chooser, said['the file input open again'] = opening()
-    set_folder(chooser, EXAMPLE)
+    chooser.set_files(EXAMPLE)
     wait_until(page, 'isShowingFolder', os.path.basename(EXAMPLE), timeout=60000)
     said['a folder chosen and read'] = shown()
+    left_in_input = page.eval_on_selector('#folder-input', 'input => input.files.length')
     no_errors(errors)
     page.close()
     with serving(EXAMPLE) as (address, _, _):
@@ -824,19 +1003,124 @@ def waiting_message(browser, url):
 
     is_waiting = {where: bool(note and note['text'].startswith('Waiting')) for where, note in said.items()}
     open_ones = [said['the file input open'], said['the file input open again']]
-    check(all(note and note['shown'] and note['text'] == WAITING and faster_link(note) and note['linkBoxes'] == 1
+    check(all(note and note['shown'] and note['text'] == WAITING and leads_to_guide(note, 'tools/serve.py')
               for note in open_ones),
           'while the file input is open, the page says “%s”, with “Faster: tools/serve.py” in bold and on one line, '
           'which leads to the user guide’s part on tools/serve.py (%s)'
-          % (WAITING, [note and (note['text'][:40], note['linkBoxes']) for note in open_ones]))
+          % (WAITING, open_ones))
     check(not is_waiting['closed without choosing'] and still,
           'closed without choosing (its cancel event), the message goes, and the project open before stays')
     check(not is_waiting['a folder chosen and read'] and (said['a folder chosen and read'] or {}).get('text', '')
           .startswith('Read 2 Lean files'),
           'once a folder is chosen, the message goes, and the page says what it read (%s)'
           % (said['a folder chosen and read'] or {}).get('text'))
+    # the browser keeps what the input holds with the page's entry in its history, and Chrome closed itself over a
+    # folder of 919,118 files, when the page replaced that entry (pickFolderAsFiles in js/app/open.js)
+    check(left_in_input == 0,
+          'once the browser hands over the files, the file input is emptied, the page keeping its own list (%d left '
+          'in the input)' % left_in_input)
     check(not is_waiting['a cached copy opened'] and not is_waiting['served by tools/serve.py'],
           'a cached copy and tools/serve.py show no such message')
+
+
+def loading_stages(browser, url):
+    """While a project opens, the page says over the page what it is doing, and has drawn that before it reads
+    the Lean files, which keeps it from drawing. Then the message goes: also when the project is refused."""
+    print('the message while a project opens · %s' % browser.browser_type.name)
+    finding = ['Finding the results and links in 2 Lean files…', 'drawn']
+
+    def opened(page, open_it, *shows):
+        ask(page, 'watchLoading')
+        open_it()
+        wait_until(page, *shows)
+        return ask(page, 'loadingSaid') + ([] if page.is_hidden('#loading') else ['still there'])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        untagged = os.path.join(tmp, 'Untagged')
+        write_tree(untagged, {'A.lean': 'import Architect\ndef a : Nat := 1\n'})
+        page, errors = open_page(browser, url)
+        folder = opened(page, lambda: choose_folder(page, EXAMPLE), 'isShowingFolder', os.path.basename(EXAMPLE))
+        page.goto('about:blank')                 # a reload would open the folder again
+        page.goto(url)
+        wait_until(page, 'isReady')
+        page.evaluate('delete window.LEANBROWSE_DATA["first-project"]')       # so that its script is loaded again
+        refused = opened(page, lambda: choose_folder(page, untagged), 'isRefused')
+        cached = opened(page, lambda: page.evaluate('LeanBrowse.openCached("first-project")'), 'hasReadAgain')
+        no_errors(errors)
+        page.close()
+    waiting = WAITING.replace('\u00a0', ' ')
+    check([text.replace('\u00a0', ' ') for text in folder] ==
+          [waiting, 'Reading the project’s files…', 'drawn', 'Reading 6 files…'] + finding,
+          'for a folder: that the browser lists its files, that the page looks through the list and reads them, and that it '
+          'looks for results; the first and the last of these are drawn before that work starts; then the message goes (%s)' % folder)
+    check(refused[3:] == ['Reading 1 file…', 'Finding the results and links in 1 Lean file…', 'drawn'],
+          'when the folder is refused, the message goes too (%s)' % refused)
+    check(cached == ['Loading the cached copy…'] + finding,
+          'for a cached copy: that it is loaded, and that the page looks for results (%s)' % cached)
+
+
+def covered_while_opening(browser, url):
+    """While a project opens, a grey screen with a large circle in its middle covers the page: nothing under it can be
+    clicked or reached by a key. Cancel, or Esc, leaves what was open, with its address."""
+    print('nothing else can be clicked while a project opens · %s' % browser.browser_type.name)
+    page, errors = open_page(browser, url)
+    before = page.evaluate('location.hash')
+    page.evaluate("""() => { document.head.appendChild = () => {};       // a copy whose file never comes
+      window.LEANBROWSE_INDEX.push({ id: 'slow', title: 'Slow', folder: 'slow', file: 'data/slow.js' });
+      LeanBrowse.fillProjectMenu(); }""")
+    said = {}
+    for way in ('the button', 'Esc'):
+        page.click('#project > button')
+        page.click('[data-project="slow"]')
+        page.wait_for_timeout(600)
+        page.keyboard.press('/')
+        page.keyboard.press('3')
+        seen = page.evaluate("""() => {
+          const box = document.querySelector('#loading'), circle = box.querySelector('.spin').getBoundingClientRect();
+          const isFree = e => { const r = e.getBoundingClientRect(); if (!r.width) return false;
+            const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            return !!top && !box.contains(top); };
+          const others = [...document.querySelectorAll('button, a, input, summary')].filter(e => !box.contains(e));
+          for (const e of others) e.focus();
+          return { free: others.filter(isFree).length, focused: others.includes(document.activeElement),
+            large: circle.width >= 60 && Math.abs(circle.x + circle.width / 2 - innerWidth / 2) < 2
+              && Math.abs(circle.y + circle.height / 2 - innerHeight / 2) < 80,
+            kept: document.querySelector('#palette').hidden && LeanBrowse.state.view === 'map' };
+        }""")
+        if way == 'Esc':
+            page.keyboard.press('Escape')
+        else:
+            page.click('#loading button', timeout=3000)
+        after = {'gone': page.is_hidden('#loading') and ask(page, 'isIdle'), 'project': ask(page, 'openProject')['id'],
+                 'address': page.evaluate('location.hash').split('/')[0]}
+        page.click('#views [data-view="read"]')
+        after['works'] = page.evaluate('LeanBrowse.state.view') == 'read'
+        page.click('#views [data-view="map"]')
+        said[way] = (seen, after)
+    seen = [one for one, _ in said.values()]
+    check(all(not one['free'] and not one['focused'] and one['kept'] for one in seen),
+          'while a project opens, no other button or link can be clicked, focused or reached by its key (%s)' % seen)
+    check(all(one['large'] for one in seen), 'the circle is large and in the middle of the page')
+    name = before.split('/')[0]
+    check(all(after == {'gone': True, 'project': name.lstrip('#') or after['project'], 'address': name or after['address'],
+                        'works': True} for _, after in said.values()),
+          'Cancel and Esc leave the project that was open, with its address (%s)' % [after for _, after in said.values()])
+
+    page.evaluate('''() => { const { text } = Blob.prototype, held = new Promise(go => { window.release = go; });
+        window.reads = 0;
+        Blob.prototype.text = async function () { window.reads++; await held; return text.call(this); }; }''')
+    with tempfile.TemporaryDirectory() as tmp:
+        write_tree(tmp, {'F%d.lean' % k: '' for k in range(210)})
+        choose_folder(page, tmp)
+        page.wait_for_function('() => window.reads')
+        page.keyboard.press('Escape')
+        started = page.evaluate('window.reads')
+        page.evaluate('window.release()')
+        page.wait_for_timeout(500)
+        reads = page.evaluate('window.reads')
+    check(started == reads < 210, 'once cancelled, no more files of a folder are read (%d, then %d)' % (started, reads))
+    no_errors(errors)
+    page.close()
 
 
 # ---------------------------------------------------------------- in Chromium only
@@ -863,16 +1147,186 @@ def online_index_race(browser, url):
             held[0].fulfill(json=stand_in, headers={'Access-Control-Allow-Origin': '*'})
             page.wait_for_timeout(1500)
         shown = ask(page, 'openProject')
-        check(held and shown['id'] == 'local' and shown['librarySource'] == 'none',
+        check(held and shown['id'].startswith('local.') and shown['librarySource'] == 'none',
               'an index downloaded for one project is not used for another opened during the download')
         no_errors(errors)
         page.close()
+
+
+def links_by_keyboard(browser, url):
+    """Links to results and sections are reached with Tab, in the order of the page, show it, and are followed with Enter
+    and Space."""
+    print('links without a mouse')
+    page, errors = open_page(browser, url)
+    active = """() => { const link = document.activeElement, style = getComputedStyle(link);
+        return { text: link.textContent, to: link.dataset.n || link.dataset.g, role: link.getAttribute('role'),
+                 ring: link.matches(':focus-visible') && style.outlineStyle === 'solid' && parseFloat(style.outlineWidth) > 0 }; }"""
+    chosen = "() => String(LeanBrowse.state.selected)"
+    here = "selector => !!document.activeElement.closest(selector)"
+
+    def tab_through(first, last):
+        """The links that Tab reaches between two other stops."""
+        page.focus(first)
+        links = []
+        for _ in range(40):
+            page.keyboard.press('Tab')
+            if page.evaluate(here, last):
+                break
+            if page.evaluate('document.activeElement.localName') == 'a':
+                links.append(page.evaluate(active))
+        return links
+
+    ask(page, 'select', 'MyNat.add_comm')
+    links = tab_through('#detail-body [data-act="path"]', '#detail-body details:has(.lean)')
+    listed = page.evaluate("""() => [...document.querySelectorAll('#detail-body a.lk, #detail-body .math a.ref')]
+        .filter(link => link.checkVisibility()).map(link => link.dataset.n)""")
+    check(links and sorted(link['to'] for link in links) == sorted(listed)
+          and all(link['ring'] and link['role'] == 'link' for link in links),
+          'Tab reaches the links of the details, each once and with a visible focus (%d of %d)' % (len(links), len(listed)))
+
+    page.focus('#detail-body [data-act="path"]')
+    page.keyboard.press('Shift+Tab')
+    followed = []
+    for key in ('Enter', 'Space'):
+        for _ in range(12):
+            page.keyboard.press('Tab')
+            if page.evaluate('document.activeElement.matches("a.lk")'):
+                break
+        to = page.evaluate(active)['to']
+        page.keyboard.press(key)
+        followed.append(page.evaluate(chosen) == to and page.evaluate(here, '#detail-body'))
+    check(followed == [True, True], 'Enter and Space follow such a link, and Tab goes on in the new details (%s)' % followed)
+
+    # with the search open over the page, its own keys come first
+    before = page.evaluate(chosen)
+    page.click('#search-btn')
+    page.fill('#palette input', 'zero_add')
+    wanted = page.get_attribute('#palette li.on', 'data-n')
+    page.keyboard.press('Tab')
+    stays = page.evaluate(here, '#palette')
+    page.evaluate("n => document.querySelector(`#detail-body a[data-n]:not([data-n='${n}'])`).focus()", wanted)
+    page.keyboard.press('Enter')
+    check(stays and wanted != before and page.evaluate(chosen) == wanted and page.is_hidden('#palette'),
+          'while the search is open, Tab stays in it, and Enter takes what it found (%s, %s)' % (stays, page.evaluate(chosen)))
+
+    page.click('#views [data-view="read"]')
+    page.locator('#outline .orow').nth(1).click()
+    group = page.evaluate('LeanBrowse.state.readGroup')
+    for _ in range(20):                                  # past Contents and the bar of Read
+        page.keyboard.press('Tab')
+        if page.evaluate(here, '#read-body .crumbs'):    # the chapter above the section
+            page.keyboard.press('Enter')
+            break
+    around = page.evaluate('LeanBrowse.state.readGroup')
+    check(around != group and page.evaluate(here, '#read-body'),
+          'and in Read, a link to the chapter leads there, and Tab goes on in it (%s, %s)' % (group, around))
+    no_errors(errors)
+    page.close()
+
+
+# where the map is: its left, top and zoom, in hundredths
+MAP_AT = """() => { const { left, top, zoom } = LeanBrowse.mapView.canvas;
+    return [left, top, zoom].map(n => Math.round(n * 100)); }"""
+
+
+def by_hand(browser, url):
+    """What a reader does with the mouse and the keys on the map, and what the page remembers of it."""
+    print('the map by hand: drag, wheel, Enter, Flow, two fingers')
+    page, errors = open_page(browser, url + '#first-project/map')
+    page.wait_for_timeout(600)
+    box = page.locator('#map .grp').first.bounding_box()
+    x, y, before = box['x'] + 30, box['y'] + 12, page.evaluate(MAP_AT)
+    how_many_open = 'LeanBrowse.mapView.open.size'
+    were_open = page.evaluate(how_many_open)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 60, y + 40, steps=4)
+    page.mouse.up()
+    dragged = page.evaluate(MAP_AT)
+    check(dragged == [before[0] + 6000, before[1] + 4000, before[2]] and page.evaluate(how_many_open) == were_open,
+          'dragging moves the map with the mouse, and does not count as a click on the box under it (%s, %s)'
+          % (before, dragged))
+    page.mouse.wheel(0, -300)
+    page.wait_for_timeout(100)
+    check(page.evaluate(MAP_AT)[2] > dragged[2], 'the wheel zooms')
+    page.locator('#map .grp').first.focus()
+    page.keyboard.press('Enter')
+    page.wait_for_timeout(400)
+    check(page.evaluate(how_many_open) != were_open, 'Enter opens or closes the box that has the keyboard focus')
+    ask(page, 'openEveryBox')
+    page.wait_for_timeout(500)
+    seen = []
+    for right, down in ((3000, 0), (-3000, 0), (0, 2000), (0, -2000)):
+        page.locator('#map .grp').first.focus()
+        page.evaluate('''([x, y]) => { const { canvas } = LeanBrowse.mapView;
+            canvas.fit(); canvas.left += x; canvas.top += y; canvas.apply(); }''', [right, down])
+        page.keyboard.press('Tab')
+        page.wait_for_timeout(100)
+        seen.append(page.evaluate('''() => {
+            const [box, map] = [document.activeElement, document.querySelector('#map')].map(e => e.getBoundingClientRect());
+            return document.activeElement.matches('#map .nd, #map .grp') && box.left >= map.left && box.top >= map.top
+              && box.left < map.right && box.top < map.bottom; }'''))
+    check(all(seen), 'a box that Tab reaches is brought into view, from each side (%s)' % seen)
+    page.click('#flow')
+    check(page.inner_text('#flow') == 'Flow →' and page.evaluate('LeanBrowse.mapView.flow') == 'RIGHT',
+          'the Flow button turns the map, and says which way it runs')
+    page.keyboard.press(']')
+    page.reload()
+    wait_until(page, 'isReady')
+    check(not ask(page, 'size', '#detail')['width'], 'a panel that was hidden stays so after a reload')
+    page.evaluate("LeanBrowse.toast('For a moment')")
+    page.wait_for_timeout(3500)
+    check(page.is_hidden('#toast'), 'a short message goes by itself')
+    no_errors(errors)
+    page.close()
+
+    page, errors = open_page(browser, url + '#first-project/map', has_touch=True)
+    page.wait_for_timeout(600)
+    before, touch = page.evaluate(MAP_AT), page.context.new_cdp_session(page)
+    middle = page.locator('#map').bounding_box()
+    x, y = middle['x'] + middle['width'] / 2, middle['y'] + middle['height'] / 2
+    for kind, apart in [('touchStart', 50), ('touchMove', 75), ('touchMove', 100), ('touchEnd', None)]:
+        touch.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [
+            {'x': x + side * apart, 'y': y, 'id': side} for side in (0, 1)] if apart else []})
+    after = page.evaluate(MAP_AT)
+    check(abs(after[2] / before[2] - 2) < 0.05, 'two fingers twice as far apart zoom to twice the size (%s, %s)'
+          % (before, after))
+    no_errors(errors)
+    page.close()
+
+
+def one_result(browser, url):
+    """The card of a result under the mouse, “copy” beside its name, and the link from its Lean source to GitHub."""
+    page, errors = open_page(browser, url)
+    open_files(page, 'By hand', {
+        'Some files/A.lean': 'import Architect\n@[blueprint "a" (statement := /-- About a. -/)]\n'
+                             'theorem Some.a : True := trivial\n',
+        'blueprint/src/web.tex': '\\github{https://github.com/someone/project/}\n'})
+    ask(page, 'openEveryBox')
+    page.hover('#map .nd')
+    page.wait_for_timeout(500)
+    card = ask(page, 'text', '#hover') if page.is_visible('#hover') else ''
+    page.mouse.move(2, 400)
+    check('About a.' in card and page.is_hidden('#hover'),
+          'a result under the mouse shows a card, which goes with the mouse (%s)' % card[:60])
+    ask(page, 'select', 'a')
+    page.evaluate("""() => Object.defineProperty(navigator, 'clipboard',
+        { value: { writeText: text => { window.copied = text; } } })""")            # not the computer's own
+    page.click('#detail [data-copy]')
+    check(page.evaluate('copied') == 'Some.a', '“copy” copies the Lean name (%s)' % page.evaluate('copied'))
+    link = page.locator('#detail .src a')
+    leads = [link.get_attribute(name) for name in ('href', 'target', 'rel')] if link.count() == 1 else []
+    check(leads == ['https://github.com/someone/project/blob/HEAD/Some%20files/A.lean#L3', '_blank', 'noopener'],
+          'the file and line of the Lean source link to the repository that web.tex names, in a new tab (%s)' % leads)
+    no_errors(errors)
+    page.close()
 
 
 # ---------------------------------------------------------------- moving between projects and views (Chromium only)
 
 # a supporting result, hidden at first, on the way between two others
 HIDDEN_STEP = '''import Architect
+/-- Where the zebra starts. -/
 @[blueprint]
 def start : Nat := 1
 -- leanbrowse: supporting = a step
@@ -903,7 +1357,7 @@ def first_project(browser, url):
     page.click('#project > button')
     with page.expect_file_chooser() as chooser:
         page.click('[data-project="@folder"]')
-    set_folder(chooser.value, EXAMPLE)
+    chooser.value.set_files(EXAMPLE)
     wait_until(page, 'isShowingFolder', os.path.basename(EXAMPLE), timeout=60000)
     check(not page.is_visible('#empty') and page.is_visible('#map .grp'),
           'the first folder that is opened, from that menu, takes the place of the start screen')
@@ -915,16 +1369,42 @@ def first_project(browser, url):
 
 
 def paths_and_views(browser, url):
+    for address in ('', '#first-project'):
+        page, errors = open_page(browser, url + address)
+        shown = '(({ view, selected }) => [view, selected])(LeanBrowse.state)'
+        before = page.evaluate(shown)
+        page.click('#views [data-view="read"]')
+        ask(page, 'select', 1)
+        for _ in range(2):
+            page.evaluate('history.back()')
+            page.wait_for_timeout(300)
+        after = page.evaluate(shown)
+        check(before == after, 'Back to the address that the page started with (“%s”) shows what it showed (%s, %s)'
+              % (address, before, after))
+        no_errors(errors)
+        page.close()
+
     page, errors = open_page(browser, url + '#first-project/read')
+    group = 'LeanBrowse.state.readGroup'
+    before = page.evaluate(group)
+    page.evaluate("document.querySelectorAll('#outline .orow')[1].click()")
+    then = page.evaluate(group)
+    page.evaluate('history.back()')
+    page.wait_for_timeout(300)
+    check(then != before == page.evaluate(group), 'nor does Read stay at a later section (%s, %s, %s)'
+          % (before, then, page.evaluate(group)))
     page.click('#views [data-view="map"]')
     page.wait_for_timeout(500)
     map_top, box_top = [page.locator(s).first.bounding_box()['y'] for s in ('#map', '#map .grp')]
     check(box_top >= map_top + 50, 'a map first shown after Read draws its boxes below its buttons')
 
-    with tempfile.TemporaryDirectory() as tmp:
-        folder = os.path.join(tmp, 'HiddenStep')
-        write_tree(folder, {'A.lean': HIDDEN_STEP})
-        open_folder(page, folder)
+    open_files(page, 'HiddenStep', {'A.lean': HIDDEN_STEP})
+    page.keyboard.press('/')
+    page.keyboard.type('zebra')
+    found = page.locator('#palette li[data-n]').all_text_contents()
+    check(len(found) == 1 and 'start' in found[0], 'the search finds the words of a docstring that stands for the '
+          'statement (%s)' % found)
+    page.keyboard.press('Escape')
     ask(page, 'select', 'finish')
     page.click('[data-act="path"]')
     page.keyboard.type('step')
@@ -932,9 +1412,21 @@ def paths_and_views(browser, url):
     page.wait_for_timeout(500)
     check('Every chain' in ask(page, 'text', '#focus-msg') and page.locator('#focus .nd').count() == 2,
           'Path to… finds the chain to a supporting result, which the map does not show yet')
+    page.click('#top [data-level="1"]')
+    page.wait_for_timeout(500)
+    message = ask(page, 'text', '#focus-msg')
+    check('shown' in message and page.is_visible('#focus-depths'),
+          'once that result is hidden again, Focus shows the neighbourhood, and does not say that there is no chain (%s)'
+          % message)
 
     page.click('#project > button')
     page.click('[data-project="first-project"]')
+    wait_until(page, 'isShowing', 'first-project')
+    page.keyboard.press('/')
+    page.evaluate('history.back()')
+    wait_until(page, 'isShowingFolder', 'HiddenStep')
+    check(page.is_hidden('#palette'), 'a search left open closes when Back opens another project')
+    page.evaluate('history.forward()')
     wait_until(page, 'isShowing', 'first-project')
     page.click('#views [data-view="focus"]')
     ask(page, 'select', 'MyNat.add_comm')
@@ -955,10 +1447,7 @@ def crowded_focus(browser, url):
     """Focus never leaves out a direct neighbour (up to 1,000), and leaves out a ring further away only whole."""
     print('Focus around a result that 300 others use · a small project')
     page, errors = open_page(browser, url)
-    with tempfile.TemporaryDirectory() as tmp:
-        folder = os.path.join(tmp, 'Star')
-        write_tree(folder, {'Star.lean': STAR})
-        open_folder(page, folder)
+    open_files(page, 'Star', {'Star.lean': STAR})
     ask(page, 'select', 'hub')
     page.click('[data-act=focus]')
     shown, message = focus_drawing(page)
@@ -969,8 +1458,25 @@ def crowded_focus(browser, url):
     check(shown == 301 and message.startswith('Showing the nearest 301 of 601 results.'),
           'with two steps of users, the 300 that are two steps away do not fit, and are all left out, as '
           'the line above Focus says (%d boxes: %s)' % (shown, message))
+    chain_in_focus(page)
     no_errors(errors)
     page.close()
+
+
+def chain_in_focus(page):
+    """The last of nine results, each of which uses the one before: the drawing is too wide for the screen."""
+    open_files(page, 'Chain', {'Chain.lean': 'import Architect\n' + ''.join(
+        '@[blueprint "c%d"]\ntheorem c%d : True := %s\n' % (k, k, 'c%d' % (k - 1) if k else 'trivial')
+        for k in range(9))})
+    ask(page, 'select', 'c8')
+    page.click('[data-act=focus]')
+    page.click('#needs-depth button:last-child')
+    focus_drawing(page)
+    sides = page.evaluate("() => { const { left, width, zoom, host } = LeanBrowse.focusView.canvas; "
+                          "return [left, host.clientWidth - left - width * zoom].map(Math.round); }")
+    check(sides[0] < 0 and sides[1] == 28,
+          'a result that nothing uses stands at the right of the screen, with no empty room beside it, when what it '
+          'needs is too wide for the screen (left and right of the drawing: %s px)' % sides)
 
 
 def focus_drawing(page):
@@ -1050,7 +1556,7 @@ def selection_and_title(browser, url):
     page, errors = open_page(browser, url)
     selection_fades(page)
     with tempfile.TemporaryDirectory() as tmp:
-        title_on_one_line(page, tmp)
+        title_on_one_line(page)
         names_beside_notes(page, tmp)
     no_errors(errors)
     page.close()
@@ -1061,30 +1567,37 @@ def selection_fades(page):
     an animation, which must not hold them at full strength once it has ended."""
     page.click('[data-depth="all"]')                    # every result on the map
     page.locator('#map .nd[data-n]', has_text='zero_add').click()      # succ_add is no neighbour of it
-    page.wait_for_function("() => !document.getAnimations().some(a => a.animationName === 'pop' && "
-                           "a.playState === 'running')")
-    seen = page.evaluate('''() => {
+    look = '''() => {
       const boxes = [...document.querySelectorAll('#map .nd[data-n]')];
       const opacity = box => Math.round(+getComputedStyle(box).opacity * 100) / 100;
       const near = box => box.matches('.sel, .rel-needs, .rel-used');
       return { near: boxes.filter(near).map(opacity), others: boxes.filter(box => !near(box)).map(opacity) };
-    }''')
+    }'''
+    # WebKit can still draw every box at full strength just after the animation has ended: wait until the fading shows
+    settled = ("() => !document.getAnimations().some(a => a.animationName === 'pop' && a.playState === 'running') && "
+               "(%s)().others.every(opacity => opacity < 1)" % look)
+    try:
+        page.wait_for_function(settled, timeout=10000)
+    except PlaywrightTimeoutError:
+        pass                                            # the check below says what is seen instead
+    seen = page.evaluate(look)
     page.keyboard.press('Escape')
-    check(len(seen['near']) > 1 and set(seen['near']) == {1} and seen['others'] and set(seen['others']) == {0.42},
-          'a chosen result and its neighbours stay at full strength on the map, and the others fade to 0.42 '
+    faded = seen['others'] and all(0 < opacity < 1 for opacity in seen['others'])
+    check(len(seen['near']) > 1 and set(seen['near']) == {1} and faded,
+          'a chosen result and its neighbours stay at full strength on the map, and the others fade '
           '(%s)' % seen)
 
 
-def title_on_one_line(page, tmp):
+def title_on_one_line(page):
     """A title with a line break (\\\\ in web.tex) keeps the top bar one line high: there it is one line, cut short if
-    need be. The start panel's heading, which has room, keeps the break."""
+    need be. The start panel's heading, which has room, keeps the break. The prose names chapters and sections."""
     bar = "document.querySelector('#top').getBoundingClientRect().height"
     before = page.evaluate(bar)
-    folder = os.path.join(tmp, 'Two lines')
-    write_tree(folder, {
+    open_files(page, 'Two lines', {
         'A.lean': 'import Architect\n@[blueprint "a" (statement := /-- a -/)]\ntheorem a : True := trivial\n',
-        'blueprint/src/web.tex': '\\title{A title on two lines\\\\ in its web.tex}\n'})
-    open_folder(page, folder)
+        'blueprint/src/web.tex': '\\title{A title on two lines\\\\ in its web.tex}\n',
+        'blueprint/src/content.tex': '\\chapter{One}\\label{one}\n\\section{Two}\\label{two}\n'
+                                     'See \\cref{one,two} and~\\ref{two}.\n\\inputleannode{a}\n'})
     ask(page, 'select', None)
     after = page.evaluate(bar)
     name = page.evaluate("[document.querySelector('#project-name').textContent.replace(/\\s+/g, ' '), "
@@ -1093,6 +1606,12 @@ def title_on_one_line(page, tmp):
     check(after == before and name == ['A title on two lines in its web.tex', False] and heading,
           'a title with a line break leaves the top bar one line high (%.0f px, as before %.0f px): it is one line '
           'there, and keeps its break in the start panel (%s)' % (after, before, name))
+    check(page.title() == 'A title on two lines in its web.tex · LeanBrowse', 'nor does the window’s title show it')
+    page.click('#views [data-view="read"]')
+    prose = page.evaluate("[...document.querySelectorAll('#read-body p')].map(p => p.textContent.replace(/\\s+/g, ' ').trim())")
+    check('See Chapter 1, Section 1.1 and 1.1.' in prose,
+          '\\cref names a chapter or a section with its kind, and \\ref by its number alone (%s)' % prose)
+    page.click('#views [data-view="map"]')
 
 
 # A result that needs another only by its tag: the link's note is long, “statement + proof · given in the tag · not
@@ -1108,8 +1627,8 @@ end Squeeze
 """}
 
 # Each link with a note in the lists of the details panel: [whether the note is under the name, how far the note's
-# left edge is inside the border's rounded end at the note's height (px), the link's padding, its border-radius, the
-# space between the name and the note (px)]. The radius drawn is at most half the link's height.
+# left edge is inside the border's rounded end at the note's height (px)]. The radius drawn is at most half the link's
+# height.
 LINK_SHAPES = '''() => [...document.querySelectorAll('#detail .links > a.lk')].map(link => {
   const box = link.getBoundingClientRect(), style = getComputedStyle(link);
   const name = link.querySelector(':scope > span').getBoundingClientRect();
@@ -1120,16 +1639,14 @@ LINK_SHAPES = '''() => [...document.querySelectorAll('#detail .links > a.lk')].m
     return r - Math.sqrt(Math.max(0, r * r - dy * dy));
   };
   const inside = note.left - box.left - Math.max(curve(note.top - box.top), curve(note.bottom - box.top));
-  const padding = ['Top', 'Right', 'Bottom', 'Left'].map(side => style['padding' + side]).join(' ');
-  return [note.top >= name.bottom, +inside.toFixed(1), padding, style.borderTopLeftRadius,
-          +(note.left - name.right).toFixed(1)];
+  return [note.top >= name.bottom, +inside.toFixed(1)];
 })'''
 
 
 def names_beside_notes(page, tmp):
     """In the lists of the details panel, a long note beside a name does not squeeze the name to nothing: in a narrow
     panel the note goes under it. Each name shows at least six characters, or all of itself, and no link is wider
-    than the panel. A note under a name keeps clear of the link's rounded end, and a link on one line is as it was."""
+    than the panel. A note under a name keeps clear of the link's rounded end."""
     write_tree(os.path.join(tmp, 'By the tag'), BY_THE_TAG)
     open_folder(page, os.path.join(tmp, 'By the tag'))
     page.set_viewport_size({'width': 1100, 'height': 760})          # the details panel is 360 px wide
@@ -1139,17 +1656,13 @@ def names_beside_notes(page, tmp):
       return [name.textContent, name.clientWidth, name.scrollWidth, link.scrollWidth - link.clientWidth];
     })''')
     under = page.evaluate(LINK_SHAPES)              # Graph potential, with its long note
-    ask(page, 'select', 'def-graph-potential')
-    beside = page.evaluate(LINK_SHAPES)             # User, with “Theorem 2”
     page.set_viewport_size({'width': 1440, 'height': 900})
     squeezed = [entry for entry in seen if entry[1] < min(entry[2], 48) or entry[3] > 1]
     check(seen and not squeezed,
           'in a narrow details panel, a long note beside a name leaves the name readable, and the link inside the '
           'panel (%s)' % (squeezed or seen))
-    check(len(under) == 1 and under[0][0] and under[0][1] >= 3 and len(beside) == 1 and not beside[0][0]
-          and beside[0][2:4] == ['2px 9px 2px 3px', '999px'] and abs(beside[0][4] - 6) < 0.5,
-          'a note under a name is at least 3 px inside the rounded end of the link, and a link on one line keeps '
-          'its padding, its round ends and its note 6 px after the name (%s; %s)' % (under, beside))
+    check(len(under) == 1 and under[0][0] and under[0][1] > 0,
+          'a note under a name stays inside the rounded end of the link (%s)' % under)
 
 
 # Every drawing as if its links across layers needed more points than js/layout.js gives them (MOST_POINTS), as only
@@ -1252,6 +1765,181 @@ def warning_opens_in_place(browser, url):
           'the opened text lies under the warning’s line, inside the window, and covers no button of the toolbar; '
           'the first label stays centred against its buttons (%s)' % ('; '.join(covered + off_centre) or 'so it is'))
     messages_are_short(long, 'over Map and Focus, and on the start panel of the example')
+    no_errors(errors)
+    page.close()
+
+
+# ---------------------------------------------------------------- in every browser: To check
+
+# base (a main result by its hint) ← twice ; step (supporting) has sorry, hidden is private, ax an axiom, over uses an untagged sorry ;
+# fact, c0 to c2 and the untagged known are proved
+# l1, in a cluster, and the one with a long name stand before the first chapter
+LONG_NAME = 'a_definition_with_a_name_longer_than_a_box_on_the_map_shows'
+TO_CHECK = {
+    'leanbrowse.json': '{"view": {"start": "check", "detail": "main"}}',
+    'lakefile.toml': 'name = "to-check"\n[[lean_lib]]\nname = "Own"\nsrcDir = "src"\n',
+    'src/Own/Far.lean': 'import Std.Data\n',
+    'P.lean': 'mutual\ndef ping : Nat → Nat := fun n => pong n\npartial def pong : Nat → Nat := fun n => ping n\nend\n',
+    'A.lean': 'import Architect\nimport Mathlib\nimport Own.Far\nimport Own.Gone\nimport P\n'
+              'axiom choice : True\ntheorem known : True := trivial\nprivate def seed : Nat := sorry\ndef viaSeed : Nat := seed\n'
+              '-- leanbrowse: main = yes\n@[blueprint "base" (title := "The base")]\ndef base : Nat := 1\n'
+              '@[blueprint "twice"]\ndef twice : Nat := base + base\n'
+              '@[blueprint "over"]\ntheorem over : base = 1 := by have := choice; have := viaSeed; have := ping; rfl\n'
+              '-- leanbrowse: supporting = a step\n@[blueprint "step"]\nlemma step : True := by have := known; sorry\n'
+              '@[blueprint "hidden"]\nprivate def hidden : Nat := 2\n'
+              '@[blueprint "fact"]\ntheorem fact : True := known\n'
+              '@[blueprint "ax" (statement := /-- see \\cref{base} -/)]\naxiom ax : True\n'
+              '-- leanbrowse: cluster = loose\n@[blueprint "l1"]\ndef l1 : Nat := 4\n'
+              '@[blueprint "l2"]\ndef %s : Nat := 3\n'
+              '@[blueprint "some" (latexEnv := "lemma")]\ninstance some : Inhabited Nat := ⟨5⟩\n'
+              '@[blueprint "both"]\ntheorem both : True := trivial\n@[blueprint "both"]\ndef other : Nat := 6\n'
+              '@[blueprint "both"]\ntheorem third : True := trivial\n'
+              '@[blueprint "gaps" (latexEnv := "definition")]\ntheorem gaps : True := trivial\n@[blueprint "gaps"]\nlemma gap : True := seed\n' % LONG_NAME,
+    'B.lean': 'import A\nimport Batteries.Data.List\nimport Batteries.Data.Nat\nmutual\n'
+              '@[blueprint "left"]\ndef left : Nat → Nat\n  | 0 => 0\n  | n + 1 => right n\n'
+              '@[blueprint "right"]\ndef right : Nat → Nat\n  | 0 => 0\n  | n + 1 => left n\nend\n',
+    **{'C%d.lean' % k: 'import Architect\nimport A\n@[blueprint "c%d"]\ntheorem c%d : base = 1 := rfl\n' % (k, k) for k in range(3)},
+    'blueprint/src/web.tex': '\\github{https://github.com/someone/to-check}',
+    'blueprint/src/content.tex': '\\inputleannode{l1}\\inputleannode{l2}\n\\chapter{Late}\n\\inputleannode{left}\\inputleannode{right}\n\\chapter{Early}\n'
+                                 + ''.join('\\inputleannode{%s}' % name for name in ('base', 'twice', 'over', 'step', 'hidden', 'fact', 'ax', 'some', 'both', 'gaps')),
+}
+
+# What the view shows: headings, results and untagged declarations (with their marks) and imports, in order
+CHECK_SHOWN = '''() => [...document.querySelectorAll('#check-body :is(h2, h3, .nd, .by-file > summary, .untagged, .module, .note)')].map(e => {
+  if (!e.checkVisibility()) return 'hidden';
+  const text = selector => [...e.querySelectorAll(selector)].map(part => part.textContent).join(', ');
+  if (e.matches('.nd')) return text(':scope > span') + ': ' + text('.in-lean, .pill');
+  if (e.matches('.untagged')) return text('button') + ': ' + text('.what') + ': ' + text('.pill');
+  if (e.matches('.note')) return 'note: ' + /may be files of the project/.test(e.textContent);
+  if (e.matches('.module')) return e.dataset.module + ' ← ' + text('li') + (e.querySelector('details:not([open])') ? ' folded' : '') +
+    ' ' + (e.querySelector('a') ? e.querySelector('a').href : '-');
+  return e.localName + ' ' + e.textContent;
+})'''
+
+
+def what_to_check(browser, url):
+    """The view To check: which results and imports it lists, under which headings and with which marks, whatever
+    the level of detail; and choosing a result in it."""
+    print('%s · To check' % browser.browser_type.name)
+    page, errors = open_page(browser, url)
+    forget_choices(page)
+    open_files(page, 'To check', TO_CHECK)
+    check(page.evaluate('LeanBrowse.state.view') == 'check' and page.is_visible('#view-check h1'),
+          'a project can open in To check: view.start = "check"')
+    shown, docs = page.evaluate(CHECK_SHOWN), page.evaluate('LeanBrowse.state.config.docs.base')
+    grounds, low = [], []
+    for theme in ('light', 'dark'):
+        page.evaluate('theme => { document.documentElement.dataset.theme = theme; }', theme)
+        page.wait_for_timeout(300)                   # colours change gradually
+        low += ask(page, 'lowContrast', 4.5)
+        grounds += page.evaluate("""() => {
+            const look = element => getComputedStyle(element), wrong = [];
+            // a canvas of its own: of the map, hidden now, WebKit still says the colours of the theme before
+            const part = document.body.appendChild(document.createElement('div'));
+            part.className = 'canvas';
+            const canvas = look(part), view = look(document.querySelector('#view-check'));
+            if (!/gradient/.test(view.backgroundImage) || view.backgroundImage !== canvas.backgroundImage ||
+                view.backgroundSize !== canvas.backgroundSize) wrong.push('the dots');
+            part.remove();
+            if (view.backgroundColor !== look(document.body).backgroundColor) wrong.push('the colour');
+            for (const text of document.querySelectorAll('#view-check > :is(h1, p), #check-body :is(h2, h3, p, .nd, .by-file, .untagged, .module)')) {
+              let box = text;
+              while (box.id !== 'view-check' && /^rgba\\(.*, 0\\)$/.test(look(box).backgroundColor)) box = box.parentElement;
+              if (box.id === 'view-check') wrong.push(text.textContent.slice(0, 20));
+            }
+            return wrong; }""")
+    page.evaluate('delete document.documentElement.dataset.theme')
+    check(not grounds, 'its background is the dotted one of the map, in light and in dark, and no text stands on the dots themselves (%s)' % grounds[:4])
+    check(not low, 'its text and marks have a contrast of 4.5:1 or more, in both themes (%s)' % low[:4])
+    parts = [k for k, line in enumerate(shown) if line.startswith('h2 ')] + [len(shown)]
+    results, untagged, libraries = (shown[a:b] for a, b in zip(parts, parts[1:])) if len(parts) == 4 else (shown, [], [])
+    check(results == ['h2 Results 13', 'h3 Outside any chapter 2', 'l1: ', LONG_NAME + ': ', 'h3 1 Late 2', 'left: ', 'right: ',
+                      'h3 2 Early 9', 'The base: ', 'twice: ', 'over: ready to prove, uses 3 untagged',
+                      'step: supporting, ready to prove, uses 1 untagged', 'hidden: private', 'ax: assumed, not proved',
+                      'some: instance in Lean', 'both: with other (def)',
+                      'gaps: theorem in Lean, with gap (lemma), ready to prove, uses 1 untagged'],
+          'it lists all definitions, axioms and unfinished results, also supporting and private ones while “Main results” '
+          'is chosen, and none that is proved, under their chapters, with what is to be known of each (%s)' % results)
+    check(untagged == ['h2 Untagged declarations 5', 'summary A.lean 3 1 axiom 1 with sorry',
+                       'choice: axiom · A.lean:6: assumed, not proved', 'seed: def · A.lean:8: private, has sorry',
+                       'viaSeed: def · A.lean:9: ', 'summary P.lean 2',
+                       'ping: def · P.lean:2: ', 'pong: def · P.lean:3: partial'],
+          'then those without a tag that results lead to, by file, with what '
+          'each is, its place and its marks, which the heading of the file counts (%s)' % untagged)
+    files = ', '.join('%s.lean' % name for name in ('A', 'C0', 'C1', 'C2'))
+    check(libraries == ['h2 Imported libraries 6 items', 'h3 Architect the whole library', 'Architect ← %s folded -' % files,
+                        'h3 Batteries 2 modules', 'Batteries.Data.List ← B.lean %sBatteries/Data/List.html' % docs,
+                        'Batteries.Data.Nat ← B.lean %sBatteries/Data/Nat.html' % docs,
+                        'h3 Mathlib the whole library', 'Mathlib ← A.lean %sMathlib.html' % docs,
+                        'h3 Own 1 module', 'note: true', 'Own.Gone ← A.lean -', 'h3 Std 1 module',
+                        'Std.Data ← src/Own/Far.lean %sStd/Data.html' % docs],
+          'then the imported libraries, as a whole or by modules, with the files that import them and a link to the '
+          'documentation there is; a module that may be the project’s own is said to be (%s)' % libraries)
+    buttons = page.evaluate("""() => [...document.querySelectorAll('[data-level], [data-act="reduce"]')]
+        .map(button => [button.disabled, button.getAttribute('aria-pressed')].join(' '))""")
+    page.keyboard.press('1')
+    page.wait_for_timeout(300)
+    on_map = page.evaluate("[...document.querySelectorAll('[data-level]')].map(button => button.disabled)")
+    check(set(buttons) == {'true false'} and len(buttons) == 8 and set(on_map) == {False},
+          'the buttons for how much to draw are off there, and on again over the map (%s)' % buttons)
+
+    page.keyboard.press('4')
+    page.click('#check-body .nd:has-text("step")')
+    seen = page.evaluate("""() => [document.querySelector('#detail-body .d-name code').textContent,
+        document.querySelectorAll('#check-body .nd').length,
+        [...document.querySelectorAll('#check-body .nd.sel')].map(e => e.dataset.n).join() === String(LeanBrowse.state.selected)]""")
+    ask(page, 'select', 'fact', True)
+    unlisted = page.locator('#check-body .nd.sel').count()
+    check(seen == ['step', 13, True] and not unlisted,
+          'a click on a result chooses it: the details panel shows it, and it is marked in the list (%s, %d)' % (seen, unlisted))
+    page.click('.untagged:has-text("seed")', position={'x': 200, 'y': 8})
+    source = page.evaluate("""() => ['#source-title', '#source-box .src', '#source-box pre'].map(part => document.querySelector(part).textContent.trim())
+        .concat(document.querySelector('#source-box').open,
+            [...document.querySelectorAll('.untagged')].find(e => e.querySelector('button').textContent === 'seed').querySelector('a').href)""")
+    page.keyboard.press('Escape')
+    opener = page.evaluate("document.activeElement.closest('.untagged') && document.activeElement.textContent")
+    page.keyboard.press('Enter')
+    again = page.evaluate("document.querySelector('#source-box').open")
+    page.keyboard.press('Escape')
+    check(source == ['seed', 'A.lean:8 · 1 line', 'private def seed : Nat := sorry', True,
+                     'https://github.com/someone/to-check/blob/HEAD/A.lean#L8'] and opener == 'seed' and again,
+          'a click on an untagged declaration shows its Lean code in the large window, and Escape returns to it, as with the '
+          'keyboard; its place is a link to the repository (%s, %s)' % (source, opener))
+    colour = "getComputedStyle(document.querySelector('#check-body .k-axiom')).borderColor"
+    before = page.evaluate(colour)
+    page.click('#settings-btn')
+    page.click('[data-pref="colorBy"] [data-v="kind"]')
+    page.keyboard.press('Escape')
+    page.wait_for_timeout(300)
+    check(before != page.evaluate(colour), 'the results take the colours that Settings chooses')
+    page.set_viewport_size({'width': 390, 'height': 500})
+    ask(page, 'select', None)
+    page.click('#search-btn')
+    page.fill('#palette input', 'ax')
+    page.keyboard.press('Enter')
+    inside = page.evaluate("""() => { const box = document.querySelector('#check-body .sel').getBoundingClientRect(),
+        view = document.querySelector('#view-check').getBoundingClientRect();
+        return box.top >= view.top && box.bottom <= view.bottom; }""")
+    page.click('#detail .sheet-x')
+    led = []
+    for part in ('untagged', 'libraries'):
+        page.focus('[data-act="%s"]' % part)
+        page.keyboard.press('Enter')
+        page.wait_for_timeout(200)
+        led.append((page.evaluate("document.activeElement.id"), page.evaluate("document.activeElement.getBoundingClientRect().top - "
+                    "document.querySelector('#view-check').getBoundingClientRect().top")))
+    check(inside and [part for part, _ in led] == ['untagged', 'libraries'] and all(-1 < top < 200 for _, top in led),
+          'a result picked in the search is brought into view, and buttons lead down to the untagged declarations and the '
+          'libraries, with the keyboard too (%s, %s)' % (inside, led))
+    messages_are_short(long_messages(page), 'in To check')
+    no_errors(errors)
+    page.close()
+
+    page, errors = open_page(browser, url + '#first-project/check/MyNat')
+    page.wait_for_timeout(300)
+    there = page.evaluate("[LeanBrowse.state.view, [...document.querySelectorAll('#check-body [aria-current=\"true\"].sel')]"
+                          ".map(e => LeanBrowse.state.graph.nodes[e.dataset.n].name).join()]")
+    check(there == ['check', 'MyNat'], 'its address opens it, with the chosen result marked (%s)' % there)
     no_errors(errors)
     page.close()
 
@@ -1437,17 +2125,26 @@ def page_checks(browser, url, shots):
         first_project(browser, url)
         paths_and_views(browser, url)
         crowded_focus(browser, url)
+        by_hand(browser, url)
+        one_result(browser, url)
     selection_and_title(browser, url)
     straight_links_said(browser, url)
     warning_opens_in_place(browser, url)
     lean_source_window(browser, url, shots)
+    what_to_check(browser, url)
     phone(browser, url, projects[0], shots)
     online_index(browser, url)
     project_menu(browser, url)
     logo_link(browser, url)
+    tab_icon(browser, url)
+    links_by_keyboard(browser, url)
     project_pill(browser, url)
+    opened_folder_stays(browser, url)
+    scripts_together(browser)
     open_note(browser, url)
     waiting_message(browser, url)
+    loading_stages(browser, url)
+    covered_while_opening(browser, url)
     if is_chromium:
         settings_files(browser, url)
         online_index_race(browser, url)

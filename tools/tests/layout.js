@@ -37,7 +37,7 @@ function randomNumbers(seed) {
     { name: 'a circle of results, flowing right', dir: 'RIGHT', dense: true, items: boxes('a b c d e'), edges: links('a>b b>c c>d d>b d>e a>e'), against: 1 },
     { name: 'no circle, but listed against reading order', dir: 'RIGHT', dense: true, items: boxes('z y x'), edges: links('x>y y>z x>z'), against: 0 },
     { name: 'unconnected pieces', dir: 'RIGHT', dense: true, items: ['p', 'q', 'r', 's', 't', 'u', 'v'].map((x, i) => box(x, 80 + 30 * i)), edges: links('p>q q>r p>r'), against: 0 },
-    { name: 'a link from a box to itself', dir: 'RIGHT', dense: true, items: boxes('m n'), edges: links('m>m m>n'), against: 0, loops: 1 },
+    { name: 'a link from a box to itself', dir: 'RIGHT', dense: true, items: boxes('m n'), edges: links('m>m m>n'), against: 0 },
     { name: 'one box', dir: 'DOWN', items: boxes('only', 232, 78), edges: [], against: 0 },
     { name: 'nothing', dir: 'DOWN', items: [], edges: [], against: 0 },
     { name: 'big boxes, flowing down', dir: 'DOWN', items: big, edges: links(bigLinks.join(' ')), against: 0, widthUnder: 2.2 * 6500 },
@@ -57,7 +57,8 @@ function randomNumbers(seed) {
     assert.equal(m.through, 0, 'line pieces through a box');
     assert.ok(all.every(b => b.x >= -0.5 && b.x + b.w <= w + 0.5 && b.y >= -0.5 && b.y + b.h <= h + 0.5), 'every box lies inside the size reported (' + w + ' × ' + h + ')');
     assert.ok(routes.every(x => touches(x.pts[0], placed.get(x.s)) && touches(x.pts[x.pts.length - 1], placed.get(x.t))), 'every line runs from its own box to its own box');
-    assert.equal(routes.length, c.edges.length - (c.loops || 0), 'links drawn (a link from a box to itself is not)');
+    const links = list => list.map(x => x.s + '>' + x.t).sort();
+    assert.deepEqual(links(routes), links(c.edges.filter(x => x.s !== x.t)), 'each link is drawn once (a link from a box to itself is not)');
     assert.equal(m.slanted, 0, 'line pieces that are neither level nor upright');
     assert.equal(m.against, c.against, 'arrows that point against the flow');
     const again = run();
@@ -88,6 +89,15 @@ test('layout: thousands of results in one box, in a chain or side by side, do no
   const chain = items.slice(1).map((item, i) => ({ s: i + 1, t: i, n: 1 }));       // against reading order
   const sideBySide = items.slice(1).map((item, i) => ({ s: 0, t: i + 1, n: 1 }));
   for (const edges of [chain, sideBySide]) assert.equal(window.LBLayout.layout(items, edges, 'RIGHT', true).pos.size, 12000);
+});
+
+test('layout: in a drawing too large to route, a link that closes a cycle still starts at its own result', () => {
+  const items = Array.from({ length: 12000 }, (_, i) => ({ id: i, w: 40, h: 20 }));
+  const uses = step => items.slice(step).map((item, i) => ({ s: i, t: i + step, n: 1 }));
+  const { straight, pos, routes } = window.LBLayout.layout(items, [...uses(1), ...uses(50), { s: 60, t: 3, n: 1 }], 'DOWN', true);
+  assert.ok(straight, 'its long links are straight lines');
+  const { pts } = routes.find(route => route.s === 60 && route.t === 3), apart = (p, id) => Math.abs(p.y - pos.get(id).y);
+  assert.ok(apart(pts[0], 60) <= 20 && apart(pts[1], 3) <= 20, 'from 60 to 3');
 });
 
 /** The pairs of lines, as 'a>b c>d', that share a stretch although their links have no box in common. */

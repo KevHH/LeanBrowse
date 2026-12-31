@@ -16,7 +16,7 @@
 (function () {
   'use strict';
   const Parser = window.LeanBrowseParser = window.LeanBrowseParser || {};
-  const { FLAGS, addFlags, canSee, hasProofPart } = Parser;
+  const { FLAGS, addFlags, canSee, describeUntagged, hasProofPart, isProved } = Parser;
 
   /**
    * `names` is what findMentions returned, `hasBuild` says whether the project has been built, and `compiled`
@@ -24,14 +24,20 @@
    *   edges  the links, in the order they were found, which the drawing depends on
    *   cited  about the citations in the prose: how many there are (total), how many of them the code shows too
    *          (recovered), and which it does not (missed, pairs of result ids: Result.id in js/parser.js)
+   *   untagged  Model.untagged in js/parser.js
    */
   function linkResults(results, names, hasBuild, compiled) {
     const links = new Map();                       // 'a>b' → [a, b, flags]
-    linkFromCode(links, results, names, hasBuild);
+    const untagged = names.declarations.filter(declaration =>
+      names.scanned.has(declaration) && !results.resultOf.has(declaration));
+    linkFromCode(links, results, untagged, hasBuild);
     const cited = linkFromProse(links, results, names);      // second, because it compares with the code
     linkFromTags(links, results);
     linkFromCompiled(links, results, compiled);
-    return { edges: [...links.values()], cited };
+    return {
+      edges: [...links.values()], cited,
+      untagged: untagged.filter(declaration => !isProved(declaration)).map(describeUntagged),
+    };
   }
 
   const linkKey = (from, to) => from + '>' + to;
@@ -51,9 +57,8 @@
 
   /* ---------- 1. the code ---------- */
 
-  function linkFromCode(links, results, names, hasBuild) {
-    const { resultOf } = results;
-    const reachedFrom = reachThroughUntagged(names.declarations, resultOf, hasBuild);
+  function linkFromCode(links, { resultOf }, untagged, hasBuild) {
+    const reachedFrom = reachThroughUntagged(untagged, resultOf, hasBuild);
     for (const [declaration, result] of resultOf) {
       for (const [target, flags] of declaration.mentions) {
         if (resultOf.has(target)) {
@@ -82,8 +87,7 @@
    * The results that untagged declarations lead to, through one another. Returns a function from an untagged
    * declaration to Map(declaration of a result → GUESS if every way there has a guess on it, else 0).
    */
-  function reachThroughUntagged(declarations, resultOf, hasBuild) {
-    const untagged = declarations.filter(declaration => !resultOf.has(declaration));
+  function reachThroughUntagged(untagged, resultOf, hasBuild) {
     const placeOf = new Map(untagged.map((declaration, place) => [declaration, place]));
     const untaggedIn = ({ mentions }) => [...mentions.keys()].filter(target => placeOf.has(target));
     // Declarations that use one another (a mutual block) lead to the same results, so they are taken
@@ -127,7 +131,7 @@
           const target = byLabel.get(label);
           if (target === undefined || target === result) continue;
           // "used later in \ref{…}" is no dependency
-          if (!canSee(names, declarationOf[result], declarationOf[target])) continue;
+          if (!canSee(names, declarationOf[result], declarationOf[target], names.imports)) continue;
           cited.total++;
           if (inCode.has(linkKey(result, target))) cited.recovered++;
           else cited.missed.push([node.id, nodes[target].id]);
@@ -176,11 +180,12 @@
    * lacks gets UNCONFIRMED. Only results it has are compared. Its \uses also hold what the tags' `uses` add,
    * and lack what their `-name` removes: those links say nothing about the code, and keep their flags. A
    * tag's `uses` adds to the statement's \uses only, and `proofUses` to the proof's: the other part's entry
-   * is Lean's own.
+   * is Lean's own. When declarations share a label and the first has no proof part, LeanArchitect leaves out the
+   * proofs of the others, so what only those use is not compared.
    */
   function linkFromCompiled(links, results, compiled) {
     if (!compiled.size) return;
-    const { nodes, byLabel } = results;
+    const { nodes, byLabel, resultOf, declarationOf } = results;
     const partKey = (key, flag) => key + '/' + flag;
     const given = new Set();                       // partKey of the links that the tags add, with the part
     const excluded = new Set();                    // linkKey of those they remove
@@ -204,9 +209,17 @@
         }
       }
     });
+    // results of which LeanArchitect leaves a proof out: in each module, the first declaration with the label decides
+    const withoutProofs = new Set(), firstIn = new Map();
+    for (const [declaration, result] of resultOf) {
+      const place = result + ' ' + declaration.module;
+      if (!firstIn.has(place)) firstIn.set(place, declaration);
+      if (hasProofPart(declaration) && !hasProofPart(firstIn.get(place))) withoutProofs.add(result);
+    }
     for (const [key, link] of links) {
       const isFromCode = !(link[2] & FLAGS.AUTHOR);
-      const isCompared = compiled.has(nodes[link[0]].id);
+      const isCompared = compiled.has(nodes[link[0]].id) &&
+        (link[2] & FLAGS.STATEMENT || !withoutProofs.has(link[0]));
       const isExplained = inCompiled.has(key) || excluded.has(key);
       if (isFromCode && isCompared && !isExplained) link[2] |= FLAGS.UNCONFIRMED;
     }

@@ -9,7 +9,7 @@
   const ENTRIES = {
     'theorem lemma':
       'Declares a proved statement. Lean treats “theorem” and “lemma” the same; lemma is used for ' +
-      'stepping stones.',
+      'auxiliary results.',
     'def': 'Defines a new object or function.',
     'abbrev': 'A definition Lean always sees through, like a shorthand.',
     'structure': 'Bundles several named fields (data and properties) into one object.',
@@ -18,7 +18,9 @@
     'noncomputable':
       'This definition cannot be run as a program (it uses classical choice, real numbers, etc.). Common ' +
       'and harmless in mathematics.',
-    'private': 'Only usable inside this file: a helper.',
+    'private': 'A helper, usable only inside this file, and in files that import it with “import all”.',
+    'public': 'Usable in other files. In a file that starts with “module”, a declaration without it is private.',
+    'meta': 'Code that runs while Lean compiles, such as a tactic.',
     'by': 'Switches to tactic mode: the proof is given as a sequence of commands.',
     'fun λ': 'An anonymous function: “fun x => …” is the map x ↦ ….',
     'have': 'Proves an intermediate fact and gives it a name for later use.',

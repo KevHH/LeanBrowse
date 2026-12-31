@@ -38,6 +38,7 @@ test('security: the editor refuses -/ and /- in a title or statement it writes i
   const source = '@[blueprint "lem:t" (title := /-- A title -/) (statement := /-- S. -/)]\ntheorem t : True := trivial\n' +
     '@[blueprint "lem:s" (title := "Plain")]\ntheorem s : True := trivial\n';
   assert.match(String(editOneFile(source, 'lem:t', { title: 'ends -/ here' })), /-\//, 'a title in a doc comment');
+  assert.match(String(editOneFile(source, 'lem:t', { title: 'opens /- here' })), /\/-/, 'nor one that opens a comment');
   assert.match(String(editOneFile(source, 'lem:t', { statement: 'opens /- here' })), /\/-/, 'Lean comments nest');
   assert.match(String(editOneFile(source, 'lem:s', { statement: 'opens /- here' })), /\/-/, 'a field added as a doc comment');
   const plain = editOneFile(source, 'lem:s', { title: 'a -/ b' });
@@ -116,8 +117,11 @@ test('security: an unclosed «, \\ref{ or \\usepackage[, repeated tens of thousa
 });
 
 test('security: .git and .lake are never walked, and a named path must be a .tex or .json file with no hidden part', () => {
-  const { skip } = C.reader(Object.assign({}, C.DEFAULTS, { skipFolders: [] }));
-  assert.ok(skip.has('.git') && skip.has('.lake'), 'whatever skipFolders says');
+  const { isSkipped } = C.reader(Object.assign({}, C.DEFAULTS, { skipFolders: [] }));
+  for (const folder of ['.git', '.lake', '.LAKE', '.Git', '.la\u212ae']) {      // a disk may take .LAKE for .lake
+    assert.ok(isSkipped(`a/${folder}/B.lean`), folder + ', whatever skipFolders says');
+  }
+  assert.ok(!isSkipped('a/lake/.github/B.lean'));
   const { config, problems } = C.resolve([[C.PROJECT_FILE,
     { paths: { content: '.env', web: 'blueprint/.secret/web.tex', supporting: 'keys.pem' } }]]);
   assert.deepEqual(config.paths, C.DEFAULTS.paths, 'such paths are not used');
@@ -143,18 +147,28 @@ test('security: a named path of 60,000 characters is read at once', () => {
   assert.ok(took < 300, 'it took ' + Math.round(took) + ' ms');
 });
 
-test('security: a compiled blueprint that gives no result is not "used", and none without its \\end; 8,000 files of one label are read at once', () => {
+test('security: 20,000 tagged files that import one file are read in seconds', () => {
+  // what a file imports through others was gathered anew for each: n² steps, minutes for these
+  const files = Array.from({ length: 20000 }, (_, k) => lean(`M${k}.lean`, `import A\n@[blueprint] theorem t${k} : True := trivial\n`));
+  const start = performance.now();
+  const p = P.parseProject([lean('A.lean', 'import Architect\n'), ...files]);
+  const took = performance.now() - start;
+  assert.equal(p.nodes.length, 20000);
+  assert.ok(took < 12000, Math.round(took) + ' ms');
+});
+
+test('security: a compiled blueprint that gives no result is not "used", nor one without its \\end; 8,000 files of one label are read at once', () => {
   const source = lean('A.lean', 'import Architect\n@[blueprint "a"]\ntheorem a : True := trivial\n');
   const part = (module, text) => ({ path: `.lake/build/blueprint/module/${module}.artifacts/a.tex`, text });
   // files that LeanBrowse cannot read are not evidence: the page must still warn that the arrows come from the text
   const unreadable = P.parseProject([source, part('A', 'not a result\n')]);
   assert.equal(unreadable.stats.compiledBlueprint, 'none', 'nothing readable');
   const cut = P.parseProject([source, part('A', '\\begin{theorem}\n\\uses{}\n\\label{a}\n\\leanok\na\n')]);
-  assert.equal(cut.stats.compiledBlueprint, 'none', 'a file cut short before its \\end');
+  assert.equal(cut.stats.compiledBlueprint, 'stale', 'a file cut short before its \\end');
   // each further file of the same label copied all the uses gathered so far
   const uses = Array.from({ length: 100 }, (_, i) => 'x' + i).join(',');
   const parts = Array.from({ length: 8000 }, (_, k) =>
-    part('M' + k, `\\begin{theorem}\n\\uses{${uses}}\n\\label{a}\n\\lean{a}\n\\leanok\na\n\\end{theorem}\n`));
+    part(k ? 'M' + k : 'A', `\\begin{theorem}\n\\uses{${uses}}\n\\label{a}\n\\lean{a}\n\\leanok\na\n\\end{theorem}\n`));
   const start = performance.now();
   const many = P.parseProject([source, ...parts]);
   const took = performance.now() - start;

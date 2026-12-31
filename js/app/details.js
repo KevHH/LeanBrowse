@@ -34,12 +34,13 @@
 
   /* ---------- nothing chosen: the project ---------- */
   function startPanel() {
-    const { meta, stats, tree } = state.project, chapters = tree.children.length;
+    const { meta, stats, tree } = state.project;
+    const chapters = tree.children.filter(({ kind }) => kind !== 'cluster').length;
     return app.stagedBar() + '<div class="welcome">' +
       `<div class="eyebrow">${meta.author ? 'Lean project by ' + esc(meta.author) : 'Lean project'}</div>` +
       `<h2>${typeset(meta.title)}</h2>` +
       `<p class="lede">${stats.nodes.toLocaleString()} ${plural(stats.nodes, 'result')} ` +
-      `in ${chapters} ${plural(chapters, 'chapter')}, ` +
+      (chapters ? `in ${chapters} ${plural(chapters, 'chapter')}, ` : '') +
       `connected by ${stats.edges.toLocaleString()} links.</p>` + fromTextWarning(stats) + HOW_TO_EXPLORE +
       `<h3>Kinds of result</h3>${app.kindLegend()}` + progressSection() +
       finalResults() + aboutLinks(stats) + latexOnlyNote(stats) + warnings() + settingsProblems() + libraryNote() +
@@ -51,7 +52,7 @@
     '<li><b>Click a result</b> to read its statement, its proof idea and the Lean code here.</li>' +
     '<li><b>Arrows point from what is needed to what uses it.</b> ' +
     'A number on an arrow counts the links it stands for.</li>' +
-    '<li><b>A dotted arrow with a hollow head</b> is the author’s word only: the code does not show that link. ' +
+    '<li><b>A dotted arrow with a hollow head</b> is stated only by the author. The code does not show that link. ' +
     'In a number such as 7+2, the last part counts those.</li>' +
     '<li>Press <kbd>/</kbd> to search by name or by words in a statement.</li></ol>' +
     '<p class="none">To open a project of your own, or to prepare one, see ' +
@@ -71,8 +72,8 @@
     const lastFirst = (i, j) => Number(unplaced.has(i)) - Number(unplaced.has(j)) || byRank(j, i);
     const finals = [...state.graph.nodes.keys()].filter(isFinal).sort(lastFirst);
     if (!finals.length) return '';
-    const chips = finals.map(chipWithKind), what = '<small>final results nothing else depends on</small>';
-    return `<h3>Good places to start <b>${chips.length}</b> ${what}</h3>` +
+    const chips = finals.map(chipWithKind), what = `<small>main result${finals.length > 1 ? 's' : ''} that nothing uses</small>`;
+    return `<h3>Final results <b>${chips.length}</b> ${what}</h3>` +
       `<div class="links">${chips.slice(0, 10).join('')}${more(chips.slice(10))}</div>`;
   }
 
@@ -91,24 +92,24 @@
 
   // Safari's file input leaves out .lake (open.js, pickFolderAsFiles), and so the build and the compiled blueprint.
   // The note on library names says so in these words; the warning about arrows from the text, “About the links”
-  // and the notes over Map and Focus (index.html) say it in their own.
+  // and the notes .from-text (index.html) say it in their own.
   const USE_THE_BUILD = 'To use the build, open the project with <code>tools/serve.py</code>, or in Chrome, Edge ' +
     'or Firefox.';
   const LEFT_OUT = 'Safari does not hand over the <code>.lake</code> folder, where Lake keeps the build.';
   const SAFARI_LEFT_OUT = `${LEFT_OUT} ${USE_THE_BUILD}`;
 
   /** Near the top, when the arrows are not all Lean's own: the project has no compiled blueprint, or one that
-   *  is out of date for some or all of its files. The notes .from-text over Map and Focus (index.html) say it
-   *  in short. When Safari left .lake out, both say Safari's own words instead: the page cannot know whether there
-   *  is a build, only that Safari would not hand one over, so building and reading the project again would not
-   *  help. */
-  function fromTextWarning({ compiledBlueprint, compiledStale }) {
+   *  is out of date for some or all of its files, or lacks some (`uncompiled`). The notes .from-text over Map and Focus
+   *  (index.html) say it in short. When Safari left .lake out, both say Safari's own words instead: the page cannot
+   *  know whether there is a build, only that Safari would not hand one over, so building and reading the project
+   *  again would not help. */
+  function fromTextWarning({ compiledBlueprint, compiledStale, uncompiled }) {
     if (compiledBlueprint === 'used') return '';
     const isPartial = compiledBlueprint === 'partial';
     const heading = `<b>${isPartial ? 'Some arrows are' : 'The arrows are'} read from the source text, not from ` +
       'the compiled blueprint.</b>';
     const missing = 'Uses that Lean fills in silently, such as instances, can be missing, and so can uses through ' +
-      'a library; a few arrows can be wrong.';
+      'a library. A few arrows can be wrong.';
     const more = '<a href="docs/user-guide.md#arrows" target="_blank" rel="noopener">More about arrows</a>';
     if (state.source.lakeLeftOut) {
       const safari = 'Safari does not hand over the <code>.lake</code> folder, where Lake keeps the build, so the ' +
@@ -116,23 +117,29 @@
       return `<div class="note warn">${paragraphs(heading, safari, missing, `${USE_THE_BUILD} ${more}`)}</div>`;
     }
     let why = 'This project has no blueprint compiled by LeanArchitect. ';
+    let notCompiled = '';
     let fix = runLakeBuild('To draw Lean’s own graph, ');
     if (compiledBlueprint !== 'none') {
-      why = whyOutOfDate(isPartial, compiledStale);
+      notCompiled = uncompiled.length ? whyNotCompiled(uncompiled) : '';
+      why = !isPartial || compiledStale.modules.length ? whyOutOfDate(isPartial, compiledStale) : '';
       // Lake's traces tell which files changed. Without them the dates decide, and as Lake rewrites only the
       // modules whose content changed, an old blueprint's older files would stay older.
       const blueprint = esc(state.project.meta.lakeRoot) + '.lake/build/blueprint';
-      fix = compiledStale.byDates ? `Delete the folder <code>${blueprint}</code>. ${runLakeBuild()}` : runLakeBuild();
+      fix = compiledStale.byDates || compiledStale.isIncomplete ? `Delete the folder <code>${blueprint}</code>. ${runLakeBuild()}` : runLakeBuild();
     }
     const links = isPartial ? 'the links of their results' : 'the links';
     const inferred = `${why}So LeanBrowse inferred ${links} from the text of the Lean files, and from Lean’s build ` +
       'if one was found.';
-    return `<div class="note warn">${paragraphs(heading, inferred, missing, `${fix} ${more}`)}</div>`;
+    return `<div class="note warn">${paragraphs(heading, notCompiled, inferred, missing, `${fix} ${more}`)}</div>`;
   }
 
   /** Why the compiled blueprint is not used, or not for some Lean files (`isPartial`). */
-  function whyOutOfDate(isPartial, { modules: { length: count }, byDates }) {
+  function whyOutOfDate(isPartial, { modules: { length: count }, byDates, isIncomplete }) {
     const which = isPartial ? `, for ${count} ${plural(count, 'Lean file')}` : '';
+    if (isIncomplete) {
+      return `The blueprint that LeanArchitect compiled is incomplete, and not used${which}: files of some results are ` +
+        'missing or cut short. ';
+    }
     let since = 'some Lean files have changed since. ';
     if (byDates) {
       since = 'some Lean files are newer. ';
@@ -141,6 +148,14 @@
         'one that has. ';
     }
     return `The blueprint that LeanArchitect compiled is out of date, and not used${which}: ${since}`;
+  }
+
+  /** Which files with results the compiled blueprint has nothing of: the first three by name. */
+  function whyNotCompiled(paths) {
+    const count = paths.length;
+    const named = paths.slice(0, 3).map(path => `<code>${esc(path)}</code>`).join(', ');
+    return `The compiled blueprint has no part for ${count} ${plural(count, 'Lean file')} with results: ${named}` +
+      `${count > 3 ? ` and ${count - 3} more` : ''}. Lake compiles a file only if its library imports it.`;
   }
 
   /** How to run lake build :blueprint, the same way in every message. Where Lake runs: “go to formal/, the folder
@@ -159,8 +174,8 @@
 
   /** How to read the project again after a change to its files: it depends on how it was opened. */
   function readAgain() {
-    if (state.id === 'local') return 'open the folder again';
-    if (state.id === 'served') return 'reload the page';
+    if (app.isFolder(state.id)) return 'choose “Open a folder…” again';
+    if (app.isServed()) return 'the page reads the project again by itself';
     return 'run <code>tools/cache.py</code> on it again';
   }
 
@@ -170,7 +185,7 @@
       'counts twice). The links of the others are drawn too, as dotted arrows, unless Lean’s compiled blueprint ' +
       'confirms them.';
     const guesses = `${guessedEdges} ${plural(guessedEdges, 'link is a guess', 'links are guesses')}, ` +
-      `matched by spelling only: ${plural(guessedEdges, 'it says', 'they say')} “likely”.`;
+      `matched by spelling only, and ${plural(guessedEdges, 'is', 'are')} marked “likely”.`;
     return `<div class="note">${paragraphs('<b>About the links.</b> ' + linkSource(compiledBlueprint),
       notInCompiled(compiledBlueprint), citedTotal ? check : '', guessedEdges ? guesses : '')}</div>`;
   }
@@ -197,8 +212,8 @@
     if (compiledBlueprint !== 'used' && compiledBlueprint !== 'partial') return '';
     const unconfirmed = state.project.edges.filter(edge => edge[2] & FLAGS.UNCONFIRMED).length;
     if (!unconfirmed) return '';
-    return `${unconfirmed} ${plural(unconfirmed, 'link is', 'links are')} not in that blueprint: ` +
-      `${plural(unconfirmed, 'it says', 'they say')} “not in Lean’s own graph”.`;
+    return `${unconfirmed} ${plural(unconfirmed, 'link is', 'links are')} not in that blueprint, ` +
+      `and ${plural(unconfirmed, 'is', 'are')} marked “not in Lean’s own graph”.`;
   }
 
   /** Statements that the blueprint writes in LaTeX only, with no Lean declaration: the map cannot show them. */
@@ -253,18 +268,21 @@
       statement(node) + links(i) + library(node) + source(i);
   }
 
-  /** The remarks behind a result's kind: first, how far it is. */
-  function pills(i) {
+  /** The remarks behind a result's kind: first, how far it is. `onlyMarks`: not when it is fully finished. */
+  function pills(i, onlyMarks) {
     const node = state.graph.nodes[i];
     const pill = (cls, text, tip) => `<span class="pill${cls}" title="${esc(tip)}">${text}</span>`;
-    let html = progressPill(state.graph.progress[i]);
+    const progress = state.graph.progress[i];
+    let html = onlyMarks && progress === 'finished' ? '' : progressPill(progress);
     if (node.isPrivate) {
-      html += pill('', 'private', 'Declared private: usable only inside its own file');
+      html += pill('', 'private',
+        'Its code says “private”: it is for use inside its own file. In a file that starts with “module”, ' +
+        'results without the word can be private too, and have no such mark');
     }
     if (node.unchecked) {
       html += pill(' risk', node.unchecked, unchecked[node.unchecked]);
     } else if (node.recursive) {
-      html += pill('', 'recursive', 'Its own Lean code uses it: it is defined or proved by recursion. ' +
+      html += pill('', 'recursive', 'Its own Lean code uses it, because it is defined or proved by recursion. ' +
         'No arrow is drawn from a result to itself.');
     }
     return html;
@@ -290,8 +308,8 @@
     const by = node.unfinishedBy;
     if (!node.hasSorry || node.sorryInCode && !by.length) return '';
     if (!by.length) {
-      return '<div class="note warn"><b>Not finished:</b> LeanArchitect’s compiled blueprint says so, but its Lean ' +
-        'code and the declarations it names have no sorry: something that Lean finds by itself, such as an ' +
+      return '<div class="note warn"><b>Not finished:</b> LeanArchitect’s compiled blueprint shows this, but its Lean ' +
+        'code and the declarations it names have no sorry. Something that Lean finds by itself, such as an ' +
         'instance, is not finished.</div>';
     }
     const what = plural(by.length, 'a declaration', 'declarations'), are = plural(by.length, 'is', 'are');
@@ -300,11 +318,12 @@
   }
 
   /** The axioms without a tag that a result uses: it rests on them. */
-  function assumesNote({ assumes }) {
-    if (!assumes.length) return '';
+  function assumesNote({ assumes, hasAxiom, kind }) {
     const what = plural(assumes.length, 'an axiom', 'axioms');
-    return `<div class="note warn"><b>Rests on an assumption:</b> it uses ${what} without a blueprint tag, ` +
-      `assumed and never proved: ${someNames(assumes)}</div>`;
+    return (hasAxiom && kind !== 'axiom' ? '<div class="note warn"><b>Rests on an assumption:</b> one of the declarations ' +
+      'that share its label is an axiom, assumed and never proved.</div>' : '') +
+      (assumes.length ? `<div class="note warn"><b>Rests on an assumption:</b> it uses ${what} without a blueprint tag, ` +
+      `assumed and never proved: ${someNames(assumes)}</div>` : '');
   }
 
   function statement(node) {
@@ -327,7 +346,7 @@
       linkList('Needs', [...needs.keys()].sort(byRank).map(chipWithNote),
         'It uses no other result of this project.') +
       linkList('Used by', [...usedBy.keys()].sort(byRank).map(chipWithKind),
-        'Nothing in this project uses it: a final result or an unused helper.') +
+        'Nothing in this project uses it. It is a final result or an unused helper.') +
       everythingBelow(i) + '</section>';
   }
 
@@ -368,9 +387,11 @@
   function everythingBelow(i) {
     const below = restsOn(i);
     if (below.length <= 1) return '';            // what it needs is listed already
-    const chapters = new Set(below.map(j => state.graph.groupPath(state.graph.nodes[j].group)[1])).size;
-    return `<details class="order"><summary>Everything it rests on: ${below.length} results ` +
-      `in ${chapters} ${plural(chapters, 'chapter')}</summary>` +
+    // a result outside every chapter has no second group on its path, or a cluster there
+    const chapters = new Set(below.map(j => state.graph.groups.get(state.graph.groupPath(state.graph.nodes[j].group)[1]))
+      .filter(group => group && group.kind !== 'cluster')).size;
+    const where = chapters ? ` in ${chapters} ${plural(chapters, 'chapter')}` : '';
+    return `<details class="order"><summary>Everything it rests on: ${below.length} results${where}</summary>` +
       '<p class="none">In an order where each result comes after what it uses; results that use one another ' +
       'stand together, in reading order.</p>' +
       '<div class="links" data-order></div></details>';
@@ -438,13 +459,14 @@
     '</svg></button>';
 
   /* ----- the Lean source in a large window ----- */
-  let opener = null;                             // the button in the details panel that opened it
+  let opener = null;                             // the button that opened it
 
-  /** Show a declaration of the chosen result in #source-box, made by code() as in the details panel. `button` is
-   *  the button under its code there. */
+  /** Show a declaration in #source-box, made by code() as in the details panel: one of the chosen result, for the button
+   *  under its code there, or an untagged one, for its button in To check. */
   function showSource(button) {
-    const i = state.selected, node = state.graph.nodes[i], part = +button.dataset.expand;
-    const declaration = part ? node.parts[part - 1] : node, box = $('#source-box'), holder = $('.sb-code', box);
+    const i = state.selected, node = state.graph.nodes[i], part = +button.dataset.expand, k = button.dataset.untaggedSource;
+    const declaration = k ? state.project.untagged[k] : part ? node.parts[part - 1] : node;
+    const box = $('#source-box'), holder = $('.sb-code', box);
     $('#source-title').innerHTML = `<code>${esc(declaration.name)}</code>`;
     $('.src', box).innerHTML = placeAndLength(declaration);
     holder.innerHTML = code(declaration, i);
@@ -473,12 +495,15 @@
     return /^(Init|Std|Lean)$/.test(top) ? 'Lean core' : top;
   }
 
-  /** The address of a name's page in the online docs, or null when there is none. */
+  /** The address of a name's page in the online docs, or null when there is none; with n: '', that of the module m. The name's module comes from the
+   *  project's files, and its page from the online index: neither may lead out of the folder of the docs. */
   function docsPage(name) {
-    const { base, hosted } = state.config.docs;
-    if (name.u) return base + name.u;
-    if (!hosted.includes(name.m.split('.')[0])) return null;
-    return `${base}${name.m.split('.').join('/')}.html#${encodeURIComponent(name.n)}`;
+    const { base, hosted } = state.config.docs, parts = name.m.split('.');
+    if (!name.u && name.n.startsWith('_private.')) return null;  // the docs leave private declarations out
+    if (!name.u && !hosted.includes(parts[0])) return null;
+    const encoded = text => encodeURIComponent(text.toWellFormed());       // half a character has no address
+    const page = name.u || `${parts.map(encoded).join('/')}.html${name.n && '#' + encoded(name.n)}`;
+    return new URL(base + page).href.startsWith(new URL(base).href) ? base + page : null;
   }
 
   /** Make a library name in the code a real link, which can also be opened in a new tab or copied. */
@@ -521,8 +546,11 @@
     const [lead, build] = inSafari
       ? [`This project has no Lean build that LeanBrowse can read. ${LEFT_OUT}`,
         `${USE_THE_BUILD} ${runLakeBuild('If the project has no build yet, ', 'A build is exact, and works offline.')}`]
-      : ['This project has no Lean build that LeanBrowse can read.',
-        runLakeBuild('', `Then ${readAgain()} (exact, works offline).`)];
+      : lib.unreadModules
+        ? ['This project has a Lean build, but LeanBrowse cannot read it (see the warning above).',
+          'For exact results, look for a newer LeanBrowse, which may read it.']
+        : ['This project has no Lean build that LeanBrowse can read.',
+          runLakeBuild('', `Then ${readAgain()} (exact, works offline).`)];
     const index = 'Or <a data-act="online-index">use the online Mathlib index</a>. ' +
       'The online index needs an internet connection, downloads about 6 MB, and matches by name ' +
       `against the latest Mathlib docs, which may differ from the version this project uses.${version}`;
@@ -735,5 +763,5 @@
     return html;
   }
 
-  Object.assign(app, { renderDetails, showSource });
+  Object.assign(app, { renderDetails, showSource, pills, place, docsPage });
 })();

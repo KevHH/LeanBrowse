@@ -49,12 +49,14 @@ Between the two.
 \inputleannode{lem:nowhere}
 \inputleannode{lem:five}
 \section{Rest}
+\paragraph{A \emph{small} heading.}
 \inputleanmodule{M.A}
 `)]);
   const ch = p.tree.children[0], sec = ch.children[0], id = i => p.nodes[i].id;
   assert.equal(p.stats.mode, 'leanarchitect');
   assert.deepEqual(ch.nodes.map(id), ['lem:three', 'two', 'lem:five']);
   assert.deepEqual(ch.body.map(b => b.type), ['prose', 'nodes', 'prose', 'nodes', 'group'], 'results keep their place between paragraphs');
+  assert.deepEqual(sec.body[0], { type: 'heading', tex: String.raw`A \emph{small} heading.` }, '\\paragraph is a heading within the text');
   assert.deepEqual(sec.nodes.map(id), ['lem:one', 'lem:four'], 'a module brings in only the results not placed yet');
   assert.deepEqual(Object.fromEntries(p.nodes.map(n => [n.id, n.number])), { 'lem:one': '1.4', 'two': '1.2', 'lem:three': '1.1', 'lem:four': '1.5', 'lem:five': '1.3', 'lem:six': '2.1' });
   const g = G.build(p), order = p.nodes.map((n, i) => i).sort((a, b) => g.rank[a] - g.rank[b]).map(id);
@@ -82,6 +84,17 @@ test('\\input and \\include are followed from the folder LaTeX runs in; missing 
 `)]);
   assert.deepEqual(p.tree.children.map(c => c.title), ['One', 'Two']);
   assert.deepEqual(p.nodes.map(n => n.number), ['1.1', '2.1']);
+});
+
+test('\\input reaches only the blueprint’s .tex files: no Lean file, and nothing in .lake', () => {
+  const compiled = '.lake/build/blueprint/module/A.artifacts/a.tex';
+  const p = P.parseProject([
+    lean('A.lean', '-- \\chapter{From Lean}\n@[blueprint] theorem a : True := trivial\n'),
+    lean(compiled, '\\begin{theorem}\n\\label{a}\n\\leanok\n\\chapter{Compiled}\n\\end{theorem}\n'),
+    lean('blueprint/src/part.one.tex', '\\chapter{Part}\n\\inputleanmodule{A}\n'),
+    lean('blueprint/src/content.tex', ['../../A.lean', '../../' + compiled, 'part.one'].map(name => `\\input{${name}}\n`).join('')),
+  ]);
+  assert.deepEqual(p.tree.children.map(child => child.title), ['Part']);
 });
 
 test('with no content file, the outline is found by following the \\input lines of web.tex', () => {
@@ -138,6 +151,20 @@ test('where a module has blueprint_comment prose, its group lists the results in
   ]);
   assert.deepEqual(names(p), ['x', 'y']);
   assert.deepEqual(p.tree.children[0].nodes.map(i => p.nodes[i].id), ['y', 'x']);
+});
+
+test('a result tagged by an attribute command stands where the command is, with and without blueprint_comment prose', () => {
+  const tagged = name => `@[blueprint] theorem ${name} : True := trivial\n`, plain = name => `theorem ${name} : True := trivial\n`;
+  const order = (prose, hint) => {
+    const p = P.parseProject([lean('Defs.lean', plain('x')),
+      lean('M.lean', 'import Defs\n' + prose + plain('own') + hint + tagged('y') + 'attribute [blueprint] own\nattribute [blueprint] x\n' + tagged('z')),
+      lean('blueprint/src/content.tex', '\\chapter{Ch}\n\\inputleanmodule{M}\n')]);
+    const { rank } = G.build(p);
+    return ['x', 'own', 'y', 'z'].map(id => [names(p).indexOf(id)]).map(([i]) => p.nodes[i].number + ' ' + rank[i]).join(', ');
+  };
+  for (const prose of ['', 'blueprint_comment /-- Prose. -/\n']) {
+    for (const hint of ['', '-- leanbrowse: cluster = C\n']) assert.equal(order(prose, hint), '1.3 2, 1.2 1, 1.1 0, 1.4 3', prose + hint);
+  }
 });
 
 test('security: only a web address is kept as the repository link', () => {

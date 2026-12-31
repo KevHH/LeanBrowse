@@ -130,13 +130,13 @@
         height = host.clientHeight;
       }).observe(host);
 
-      // Giving a box the keyboard focus can make the browser scroll the canvas: move the drawing instead.
-      host.addEventListener('scroll', () => {
-        if (!host.scrollLeft && !host.scrollTop) return;
-        this.left -= host.scrollLeft;
-        this.top -= host.scrollTop;
-        host.scrollLeft = 0;
-        host.scrollTop = 0;
+      // Tab can lead to a box that is off the screen. The browser does not scroll the canvas (overflow: clip in
+      // css/app.css), so the drawing is moved.
+      host.addEventListener('keyup', ({ key, target }) => {
+        if (key !== 'Tab' || !target.matches('.nd, .grp')) return;
+        const box = target.getBoundingClientRect(), corner = host.getBoundingClientRect();
+        this.left += shiftInto(box.left - corner.left, box.width, 24, host.clientWidth - 24);
+        this.top += shiftInto(box.top - corner.top, box.height, TOOLBAR, host.clientHeight - 24);
         this.apply();
       });
     }
@@ -198,6 +198,14 @@
       this.apply();
     }
 
+    /** Move the drawing so that no side of the screen stays empty while the drawing goes on past the other side. */
+    useTheRoom() {
+      const { clientWidth, clientHeight } = this.host;
+      this.left = startOf(this.left, this.width * this.zoom, 28, clientWidth - 28);
+      this.top = startOf(this.top, this.height * this.zoom, TOOLBAR, clientHeight - TOOLBAR);
+      this.apply();
+    }
+
     /** Move the drawing just enough to have a whole box on the screen. Zoom out only if the box cannot fit. */
     keepInView(box) {
       const margin = 24, { clientWidth, clientHeight } = this.host;
@@ -241,6 +249,12 @@
   function shiftInto(start, length, from, to) {
     if (length > to - from || start < from) return from - start;
     return start + length > to ? to - (start + length) : 0;
+  }
+
+  /** Where a drawing of this length starts: in the middle if it fits from `from` to `to`, or else as near to `start`
+   *  as leaves neither end empty. */
+  function startOf(start, length, from, to) {
+    return length <= to - from ? (from + to - length) / 2 : clamp(start, to - length, from);
   }
 
   /* ---------- links ----------

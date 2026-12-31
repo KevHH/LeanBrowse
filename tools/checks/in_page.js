@@ -27,7 +27,9 @@ window.LBCheck = (() => {
   const isIdle = () => !document.body.classList.contains('busy');
   const isReady = () => !!window.LeanBrowse && !!graph() && isIdle();
   const isShowing = id => isReady() && state().id === id;
-  const isShowingFolder = name => isShowing('local') && project().meta.folder === name;
+  const isShowingFolder = name => isReady() && /^local\b/.test(state().id) && project().meta.folder === name;
+
+  const isRefused = () => isIdle() && one('#toast').matches('.stays:not([hidden])');
 
   /** The text of the first element that matches, or '' when there is none. */
   function text(selector) {
@@ -61,8 +63,8 @@ window.LBCheck = (() => {
   function snapshot() {
     const P = project();
     return JSON.stringify({
-      title: P.meta.title, nodes: P.nodes, edges: P.edges, tree: P.tree, stats: P.stats,
-      lib: P.lib, libs: P.libs, warnings: P.warnings, config: P.config,
+      title: P.meta.title, nodes: P.nodes, edges: P.edges, untagged: P.untagged, tree: P.tree, stats: P.stats,
+      lib: P.lib, libs: P.libs, libraries: P.libraries, warnings: P.warnings, config: P.config,
     });
   }
 
@@ -104,10 +106,12 @@ window.LBCheck = (() => {
     const neverInPage = 'img, iframe, frame, object, embed, base, style, form:not([method=dialog]), ' +
       'link:not(head > link), meta:not(head > meta), script:not(head > script):not(body > script)';
     for (const element of all(neverInPage)) found.add('<' + element.localName + '>');
-    // a name or a title in a box, a chip, a search item or a link must hold no link of its own
-    for (const element of all('a a, button a, #palette li a')) {
-      found.add('a link inside ' + element.parentElement.closest('a, button, li').localName);
+    // a name or a title in a box, a chip, a search item or a link must hold no link of its own, nor a list in a search
+    // item; in the header of a card in Read, none with an address: a cross-reference there has none
+    for (const element of all('a a, button a, #palette li a, .rc header a[href]')) {
+      found.add('a link inside ' + element.parentElement.closest('a, button, li, header').localName);
     }
+    if (one('#palette li li')) found.add('a list inside a search item');
     return { found: [...found], ran: window.__pwned || 0 };
   }
 
@@ -170,13 +174,29 @@ window.LBCheck = (() => {
     return (light + 0.05) / (dark + 0.05);
   }
 
-  /** The first background that is not see-through, from `element` outwards. */
-  function backgroundOf(element) {
+  /** The colour behind the text of `element`: its background over those around it, as far as each lets through. */
+  function groundOf(element) {
+    const layers = [];
     for (let at = element; at; at = at.parentElement) {
-      const colour = rgba(getComputedStyle(at).backgroundColor);
-      if (colour[3]) return colour;
+      layers.push(rgba(getComputedStyle(at).backgroundColor));
+      if (layers[layers.length - 1][3] === 255) break;
     }
-    return [255, 255, 255, 255];
+    return layers.reverse().reduce((below, [r, g, b, a]) =>
+      [r, g, b].map((c, k) => (c * a + below[k] * (255 - a)) / 255), [255, 255, 255]);
+  }
+
+  /** Text on the screen with less contrast than `least` with its background, in the theme in force: each colour and
+   *  background once, as [contrast, the element's selector, its first words]. */
+  function lowContrast(least) {
+    const found = new Map(), texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) {
+      const element = texts.currentNode.parentElement, words = texts.currentNode.textContent.trim();
+      if (!words || !element.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      const ratio = contrast(rgba(getComputedStyle(element).color), groundOf(element));
+      const name = element.localName + [...element.classList].map(c => '.' + c).join('');
+      if (ratio < least) found.set(name, [Math.round(ratio * 100) / 100, name, words.slice(0, 30)]);
+    }
+    return [...found.values()];
   }
 
   /** Each place in the first element that matches `selector` where the page says to run lake build :blueprint
@@ -204,7 +224,7 @@ window.LBCheck = (() => {
       const root = document.documentElement, theme = root.dataset.theme, looks = {};
       for (const scheme of ['light', 'dark']) {
         root.dataset.theme = scheme;
-        const ground = backgroundOf(block);
+        const ground = groundOf(block);
         const look = element => {
           const style = getComputedStyle(element), colour = rgba(style.color).slice(0, 3);
           return [+style.fontWeight, colour, Math.round(contrast(colour, ground) * 100) / 100];
@@ -327,8 +347,8 @@ window.LBCheck = (() => {
     .map(entry => [entry.dataset.project, entry.innerText.replace(/\s+/g, ' ')]);
 
   /** A note as it shows, or null if there is none: its text, whether it shows, how many lines it takes, whether it
-   *  reaches past its box or the window, and its first link: [href, target, rel, the weight of its font]. In `links`,
-   *  each of its links: [text, href, target, rel, the weight of its font, how many boxes it takes]. */
+   *  reaches past its box or the window, and in `links` each of its links: [text, href, target, rel, the weight of its
+   *  font, how many boxes it takes]. */
   function noteShown(selector) {
     const note = one(selector);
     if (!note) return null;
@@ -339,25 +359,52 @@ window.LBCheck = (() => {
       if (top - last > 4) lines += 1;            // a piece in bold or in a link starts a little lower, not a line
       last = top;
     }
-    const box = note.getBoundingClientRect(), link = note.querySelector('a');
+    const box = note.getBoundingClientRect();
     return {
       text: note.textContent.replace(/\s+/g, ' ').trim(),
       shown: !!note.offsetWidth,
       lines,
       overflows: note.scrollWidth > note.clientWidth || box.left < 0 || box.right > innerWidth,
-      link: link && [link.getAttribute('href'), link.target, link.rel, +getComputedStyle(link).fontWeight],
-      linkBoxes: link ? link.getClientRects().length : 0,        // 1: the link is not broken over two lines
       links: [...note.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href'), a.target, a.rel,
         +getComputedStyle(a).fontWeight, a.getClientRects().length]),
     };
   }
+
+  /** From now on, keep what the page says while it opens a project: loadingSaid() gives it back. Before the reader
+   *  runs, which lets the page draw nothing, note whether the browser has drawn since the page said so. */
+  function watchLoading() {
+    const box = one('#loading'), said = window.loadingSaid = [], reader = window.LeanBrowseParser;
+    let frames = 0;
+    new MutationObserver(() => {
+      const text = box && !box.hidden ? box.querySelector('p').textContent.trim().replace(/\s+/g, ' ') : null;
+      if (text && text !== said[said.length - 1]) said.push(text);
+      frames = 0;
+      requestAnimationFrame(() => { frames += 1; });
+    }).observe(box, { subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['hidden'] });
+    const sayIfDrawn = () => said.push(box && !box.hidden && box.offsetWidth && frames ? 'drawn' : 'not drawn');
+    const { parseProject } = reader, { readingBudget } = window.LeanBrowseConfig;
+    window.LeanBrowseConfig.readingBudget = name => {        // the first thing before the list of a folder is gone through
+      sayIfDrawn();
+      return readingBudget(name);
+    };
+    reader.parseProject = (...given) => {
+      sayIfDrawn();
+      if (getComputedStyle(one('#loading button')).visibility === 'visible') said.push('a button that does nothing now');
+      return parseProject(...given);
+    };
+  }
+  const hasReadAgain = () => isReady() && window.loadingSaid.length > 0;
+  const loadingSaid = () => [...window.loadingSaid];
 
   // The page's own messages, warnings and explanations, by where they show. Inside them, what a project wrote (a
   // statement, a docstring, Lean code) is not counted.
   const MESSAGES = [
     ['the details panel', '#detail-body :is(.note, .libnote, .how, .lede, p.none, .libnames > p, .staged)'],
     ['the warning over Map and Focus', '.from-text'],
+    ['To check', '#view-check > p, #check-body section > p'],
     ['the line over Focus', '#focus-msg'],
+    ['the message while a project opens', '#loading:not([hidden])'],
     ['the message at the bottom', '#toast'],
     ['the start screen', '#empty, #focus-empty'],
     ['the project menu', '#project-menu .open-note'],
@@ -414,7 +461,7 @@ window.LBCheck = (() => {
     });
   }
 
-  /** How many arrows the map draws, how many of them it hides, and how many counts on them it hides. */
+  /** How many arrows the map draws and how many of them it hides, and the same for the counts on them. */
   function arrowsOnMap() {
     const arrows = all('#map .edges g path');
     const isHidden = element => getComputedStyle(element).display === 'none';
@@ -437,16 +484,13 @@ window.LBCheck = (() => {
     return boxes;
   }
 
-  /** The legend of progress in Settings: each state's word and its colour as drawn, and the colour of the panel
-   *  behind it. */
+  /** The legend of progress in Settings: each state's word, its colour as drawn, and the contrast of that with the
+   *  panel behind it. */
   function progressLegend() {
-    return {
-      rows: all('#set-legend .p-demo').map(demo => ({
-        word: demo.textContent,
-        colour: getComputedStyle(demo.querySelector('.gly')).backgroundColor,
-      })),
-      background: getComputedStyle(one('#settings')).backgroundColor,
-    };
+    return all('#set-legend .p-demo').map(demo => {
+      const glyph = demo.querySelector('.gly'), colour = getComputedStyle(glyph).backgroundColor;
+      return { word: demo.textContent, colour, contrast: contrast(rgba(colour), groundOf(one('#settings'))) };
+    });
   }
 
   /** The remarks next to the kind of the chosen result: [text, class]. */
@@ -518,7 +562,8 @@ window.LBCheck = (() => {
     return view.out[selected].length + view.in[selected].length;
   }
 
-  /** A result the selected one needs through another, and how many lie on the chains between them; or null. */
+  /** A result the selected one needs through another, and how many lie on the chains from one to the other, both
+   *  included; or null. */
   function indirectNeed() {
     const G = graph();
     const view = shownGraph();
@@ -562,11 +607,18 @@ window.LBCheck = (() => {
 
   /* ---------------------------------------------------------------- large_project.py: the whole project */
 
+  /** A Lean file without its comments, and with | for [ and ] in its strings, so that no tag is seen in either. */
   function withoutComments(lean) {
+    const literal = /'\\?"'|"(?:[^"\\]|\\[^])*"/y;           // the character " or a string
     let kept = '';
     let depth = 0;                                           // how many /- are open
     for (let i = 0; i < lean.length; i++) {
-      if (lean.startsWith('/-', i)) {
+      literal.lastIndex = i;
+      const [text] = !depth && literal.exec(lean) || [];
+      if (text) {
+        kept += text.replace(/[[\]]/g, '|');
+        i += text.length - 1;
+      } else if (lean.startsWith('/-', i)) {
         depth++;
         i++;
       } else if (depth && lean.startsWith('-/', i)) {
@@ -741,14 +793,15 @@ window.LBCheck = (() => {
   const resultsAndLinks = () => ({ results: project().nodes.map(n => [n.id, n.name]), links: project().edges });
 
   return {
-    isIdle, isReady, isShowing, isShowingFolder, text, size, openProject, snapshot, placesRead, tracesRead, select,
-    openEveryBox,
+    isIdle, isReady, isShowing, isShowingFolder, isRefused, text, size, openProject, snapshot, placesRead, tracesRead, select,
+    openEveryBox, lowContrast,
     testsAreDone, testResults, settings,
     foreignMarkup, tryInlineHandler, hostileFields, focusOn, hide, openLibraryFolds, lakeAdvice,
     hasApplied, statementAndSize,
     cachedProjects, hasLibraryNames, lastLibraryLink, codeLinks, recursionMarks, hintEffects, boxColour, look,
     forgetChoices,
     changeSharedSettings, fitsTheWidth, settingsFit, selectMainResult, detailSheet, projectMenu, noteShown,
+    watchLoading, hasReadAgain, loadingSaid,
     messageBlocks, boxes,
     resultBoxes, progressLegend, pills, fakeField, fakeStats, setLinkFlags, watchMacros, macrosUsed,
     resultToVisit, selectedResult, arrowsOfSelected, arrowsOnMap, neighbourCount, indirectNeed, readPosition, drawEverything, countLabels,
